@@ -1,10 +1,11 @@
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Tuple, Union
 
 from tetris import MS_PER_FRAME, GameState, InvalidMove
 
 from .evaluation_pool import get_pool
+from .search import PlacementPath, apply_placement, find_all_placements
 
 
 @dataclass
@@ -35,6 +36,7 @@ class Move:
     lines_completed: int
     end_state: GameState
     soft_drop_rows: int = 0
+    input_sequence: Tuple[str, ...] = field(default_factory=tuple)
 
     def to_sequence(self) -> List[Tuple[str]]:
         rotations = []
@@ -55,6 +57,10 @@ class Move:
         if not seq:
             seq.append(("noop",))
         return seq
+
+    def to_frame_sequence(self) -> List[Tuple[str]]:
+        """One entry per frame (including "noop" waits), from the placement search."""
+        return [(a,) for a in self.input_sequence]
 
 
 def execute_move(state: GameState, rot: int, trans: int) -> int:
@@ -127,32 +133,30 @@ class Evaluator:
     def update_weights(self, weights: Weights):
         self._weights = weights
 
-    def execute_and_score(self, p: Tuple[int, int, int]) -> List[Move]:
-        rot, left_trans, right_trans = p
-        moves = []
-        for trans in range(-left_trans, right_trans + 1):
-            state = self._initial_state.clone()
-            try:
-                soft_drop_rows = execute_move(state, rot, trans)
-            except InvalidMove:
-                continue
+    def execute_and_score(self, placement: PlacementPath) -> Move:
+        state = self._initial_state.clone()
+        apply_placement(state, placement)
 
-            score, parameters = self.scoring_func(state)
-            keypresses = (1 if rot == 3 else rot) + abs(trans)
-            score += self._weights.move_cost * keypresses
-            parameters["values"]["move_cost"] = keypresses
-            move = Move(
-                rot,
-                trans,
-                score,
-                parameters,
-                None,
-                parameters["values"]["lines"],
-                state,
-                soft_drop_rows,
-            )
-            moves.append(move)
-        return moves
+        score, parameters = self.scoring_func(state)
+        score += self._weights.move_cost * placement.total_inputs
+        parameters["values"]["move_cost"] = placement.total_inputs
+
+        piece = self._initial_state.current_piece
+        start_x, _ = piece.zero_based_corner_xy
+        net_rot = (placement.rot - piece.current_shape_idx) % len(piece.shapes)
+        net_trans = placement.x - start_x
+
+        return Move(
+            net_rot,
+            net_trans,
+            score,
+            parameters,
+            None,
+            parameters["values"]["lines"],
+            state,
+            placement.soft_drop_rows,
+            placement.inputs,
+        )
 
     def scoring_v1(self, state: GameState) -> Tuple[float, dict]:
         holes, depth_weighted = state.count_holes()
@@ -206,26 +210,11 @@ class Evaluator:
         return score, {"values": values, "weights": self._weights}
 
     def evaluate_all_moves(self) -> List[Move]:
-        possible_moves: List[Move] = []
-        meaningful_rotations = len(self._initial_state.current_piece.shapes)
-        options = []
-        piece = self._initial_state.current_piece.clone()
-        for rot in range(meaningful_rotations):
-            if rot > 0:
-                piece.rot_cw()
-            left, r = piece.possible_translations()
-            options.append((rot, left, r))
+        placements = find_all_placements(self._initial_state)
 
         if self.parallel:
-            imoves = get_pool().imap_unordered(self.execute_and_score, options)
-            for m in imoves:
-                possible_moves.extend(m)
-        else:
-            for option in options:
-                moves = self.execute_and_score(option)
-                possible_moves.extend(moves)
-
-        return possible_moves
+            return list(get_pool().imap_unordered(self.execute_and_score, placements))
+        return [self.execute_and_score(p) for p in placements]
 
     def _best_lookahead_score(self, move: Move) -> float:
         """Evaluate all placements of the next piece from move.end_state and return the best score."""
@@ -241,22 +230,13 @@ class Evaluator:
         state.current_piece = next_p
         state.next_piece = None
         best = float("-inf")
-        piece = state.current_piece.clone()
-        for rot in range(len(piece.shapes)):
-            p = piece.clone()
-            if rot > 0:
-                p.rot_cw(rot)
-            left, right = p.possible_translations()
-            for trans in range(-left, right + 1):
-                s = state.clone()
-                try:
-                    execute_move(s, rot, trans)
-                except InvalidMove:
-                    continue
-                score2, _ = self.scoring_func(s)
-                score2 += self._weights.move_cost * ((1 if rot == 3 else rot) + abs(trans))
-                if score2 > best:
-                    best = score2
+        for placement in find_all_placements(state):
+            s = state.clone()
+            apply_placement(s, placement)
+            score2, _ = self.scoring_func(s)
+            score2 += self._weights.move_cost * placement.total_inputs
+            if score2 > best:
+                best = score2
         return best if best > float("-inf") else move.score
 
     def best_move(self, debug=False) -> Tuple[Move, float, int]:

@@ -82,9 +82,10 @@ class WeightedBot(BaseBot):
             rotations=best_move.rotations,
             translation=best_move.translation,
             score=best_move.score,
-            end_state=best_move.end_state,  # Include the expected end state
-            lines_completed=best_move.lines_completed,  # Include lines completed
-            soft_drop_rows=best_move.soft_drop_rows,  # Rows fallen on final drop
+            end_state=best_move.end_state,
+            lines_completed=best_move.lines_completed,
+            soft_drop_rows=best_move.soft_drop_rows,
+            input_sequence=best_move.input_sequence,
         )
 
         return bot_move, time_taken, moves_considered
