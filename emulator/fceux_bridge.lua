@@ -4,6 +4,7 @@
 -- Command format (written to CMD_FILE by Python):
 --   press:<buttons>:<hold_frames>:<gap_frames>
 --   press_seq:<step>|<step>|...:<hold_frames>:<gap_frames>
+--   frame_seq:<frame>|<frame>|...
 --   hold:<button>
 --   release:<button>
 --
@@ -13,13 +14,18 @@
 -- a single ack after the final step's gap completes. This lets Python send a
 -- whole piece's keypress sequence as one blocking IPC round trip instead of
 -- one per keypress.
+-- For frame_seq, each <frame> is exactly ONE NES frame's button set (possibly
+-- empty for a noop); empty fields between '|' are preserved. The bridge applies
+-- one frame per entry with no hold/gap padding, so it replays a frame-accurate
+-- placement plan verbatim. Single ack after the last frame.
 -- After each command is consumed, acks by creating ACK_FILE.
 --
 -- State machine per frame (via emu.registerbefore):
---   idle     → read CMD_FILE → pressing
---   pressing → count down hold_frames → waiting
---   waiting  → count down gap_frames → idle (write ack), or advance to the
---              next queued step (press_seq) without acking
+--   idle      → read CMD_FILE → pressing / frameplay
+--   pressing  → count down hold_frames → waiting
+--   waiting   → count down gap_frames → idle (write ack), or advance to the
+--               next queued step (press_seq) without acking
+--   frameplay → apply one queued frame per NES frame → idle (write ack) after last
 --   hold/release commands are processed in idle state with immediate ack
 
 local CMD_FILE = "/tmp/fceux_tetris_cmd"
@@ -38,6 +44,10 @@ local press_queue_idx = 0
 local seq_hold_frames = 0
 local seq_gap_frames = 0
 
+-- frame_seq queue: list of button-sets (tables), one applied per NES frame.
+local frame_queue = {}
+local frame_idx = 0
+
 local function write_ack()
     local f = io.open(ACK_FILE, "w")
     if f then
@@ -54,6 +64,23 @@ local function parse_buttons(s)
     return t
 end
 
+-- Split on '|' KEEPING empty fields (a frame with no buttons is a noop frame).
+local function split_frames(s)
+    local frames = {}
+    local start = 1
+    while true do
+        local sep = s:find("|", start, true)
+        if sep then
+            frames[#frames + 1] = parse_buttons(s:sub(start, sep - 1))
+            start = sep + 1
+        else
+            frames[#frames + 1] = parse_buttons(s:sub(start))
+            break
+        end
+    end
+    return frames
+end
+
 local function build_buttons()
     local buttons = {}
     for k, _ in pairs(hold_keys) do
@@ -62,6 +89,13 @@ local function build_buttons()
     if state == "pressing" then
         for k, _ in pairs(press_keys) do
             buttons[k] = true
+        end
+    elseif state == "frameplay" then
+        local set = frame_queue[frame_idx]
+        if set then
+            for k, _ in pairs(set) do
+                buttons[k] = true
+            end
         end
     end
     return buttons
@@ -112,6 +146,16 @@ local function process_command(line)
             -- ack comes after the final step's gap completes
         end
 
+    elseif cmd == "frame_seq" then
+        frame_queue = split_frames(parts[2] or "")
+        if #frame_queue == 0 then
+            write_ack()
+        else
+            frame_idx = 1
+            state = "frameplay"
+            -- ack comes after the last frame is applied
+        end
+
     elseif cmd == "hold" then
         if parts[2] then
             hold_keys[parts[2]] = true
@@ -151,6 +195,16 @@ local function on_frame_inner()
             end
         end
 
+    elseif state == "frameplay" then
+        -- The current frame's buttons were applied last build_buttons(); advance.
+        frame_idx = frame_idx + 1
+        if frame_idx > #frame_queue then
+            frame_queue = {}
+            frame_idx = 0
+            state = "idle"
+            write_ack()
+        end
+
     elseif state == "idle" then
         local line = read_command()
         if line then
@@ -170,6 +224,8 @@ local function on_frame()
         press_keys = {}
         press_queue = {}
         press_queue_idx = 0
+        frame_queue = {}
+        frame_idx = 0
         write_ack()
     end
 end

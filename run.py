@@ -10,9 +10,11 @@ from typing import Union
 import cv2
 
 from bot import RandomBot, WeightedBot, by_mode, get_pool, shutdown_pool
-from tetris import Game, GameState, Tetrominoes, frames_per_cell_by_level
-from tetris.constants import MS_PER_KEYPRESS_FCEUX
-from vision import FCEUX_OFFSETS, NESTOPIA_OFFSETS, Detectorist
+from tetris import Board, GameState, Tetrominoes, frames_per_cell_by_level
+from tetris.constants import MS_PER_FRAME
+from tetris.frame_player import step_piece
+from tetris.game import score_by_number_of_lines_cleared
+from vision import FCEUX_OFFSETS, Detectorist
 from visualization import LiveViewer
 
 
@@ -93,61 +95,95 @@ def main(args):
 
 
 def run_in_memory(args, bot):
-    seed = args.seed
-    soft_drop = args.drop
+    """Deterministic frame-stepped playback.
+
+    Each piece's per-frame plan (`best_move.to_frame_sequence()`) is played through
+    `step_piece`, which advances gravity and inputs in lockstep with the model the
+    placement search assumed. There is no real-time gravity thread — every frame is
+    rendered as it is stepped, paced by `--speed`, so tucks/spins are visible.
+    """
+    state = GameState(args.seed)
+    state.board = Board()
+    level = args.level
+    starting_level = level
+    state.frames_per_cell = frames_per_cell_by_level[level]
+    first_advance = min(level * 10 + 10, max(100, level * 10 - 50))
+    frame_delay = (MS_PER_FRAME / 1000.0) / args.speed if args.speed > 0 else 0.0
+
+    lines = 0
+    score = 0
     move_count = 0
-    drop_enabled = False
-    move_sequence = []
-    game = Game(seed, args.level)
-    game.display()
-    game.start()
+    piece_stats = Counter()
+    line_combos = Counter()
     viewer = LiveViewer(window_name="Bot View") if args.visualize else None
-    while not game.game_over:
-        if cv2.waitKey(1) == ord("q"):
-            cv2.destroyAllWindows()
-            break
-        game.display()
-        if game.state.new_piece() and not move_sequence:
-            drop_enabled = False
-            move_count += 1
-            bot.update_state(game.state)
-            best_move, time_taken, moves_considered = bot.get_best_move(debug=False)
-            move_sequence = best_move.to_sequence()
+
+    cp = state.select_next_piece()
+    next_p = state.select_next_piece()
+    next_p.set_position(6, 1)
+    state.update(state.board, cp, next_p)
+
+    quit_requested = False
+    while not quit_requested:
+        move_count += 1
+        piece_stats[cp.name] += 1
+        bot.update_state(state)
+        best_move, time_taken, moves_considered = bot.get_best_move(debug=False)
+        if args.stats:
+            print(
+                f"Move {move_count}: Piece: {cp.name}, "
+                f"Considered {moves_considered} moves in {int(time_taken * 1000)} ms."
+            )
+            print(f"\tFrames: {len(best_move.input_sequence)}")
+
+        for locked in step_piece(state, best_move.to_frame_sequence()):
+            state.display()
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                quit_requested = True
+                break
             if viewer is not None:
-                info = {"Move": move_count, "Lines": game.lines, "Piece": game.state.current_piece.name}
-                if not viewer.update(game.state, best_move, info=info):
+                info = {"Move": move_count, "Lines": lines, "Piece": cp.name}
+                if not viewer.update(state, best_move, info=info):
+                    quit_requested = True
                     break
-            if args.stats:
-                print(
-                    f"Move {move_count}: Piece: {game.state.current_piece.name}, "
-                    f"Considered {moves_considered} moves in {int(time_taken * 1000)} ms."
-                )
-                print(f"\tSequence: {move_sequence}")
-        if move_sequence:
-            moves = move_sequence.pop(0)
-            for move in moves:
-                if move != "noop":
-                    getattr(game, move)()
-            game.move_seq_complete()
-            drop_enabled = True
-        elif drop_enabled and soft_drop:
-            game.move_down()
+            if frame_delay > 0:
+                time.sleep(frame_delay)
+            if locked:
+                break
+        if quit_requested:
+            break
+
+        cleared = state.check_full_lines()
+        if not state.board.compare(best_move.end_state.board):
+            print("WARNING: playback diverged from predicted end_state")
+        if cleared > 0:
+            lines += cleared
+            if lines >= first_advance:
+                new_level = starting_level + 1 + (lines - first_advance) // 10
+                if new_level != level:
+                    level = new_level
+                    state.frames_per_cell = frames_per_cell_by_level.get(level, 1)
+            if cleared <= len(score_by_number_of_lines_cleared):
+                score += score_by_number_of_lines_cleared[cleared - 1] * (level + 1)
+            line_combos[cleared] += 1
+
+        if state.check_game_over(next_p):
+            break
+        cp = next_p
+        next_p = state.select_next_piece()
+        next_p.set_position(6, 1)
+        state.update(state.board, cp, next_p)
 
     if viewer is not None:
         viewer.close()
+    cv2.destroyAllWindows()
     print("Game Over")
-    print_final_stats(game.lines, game.piece_stats, game.line_combos)
+    print_final_stats(lines, piece_stats, line_combos)
 
 
 def run_with_emulator(args, bot):
-    if args.emulator_type == "fceux":
-        from emulator import FCEUXEmulator
+    from emulator import FCEUXEmulator
 
-        emulator = FCEUXEmulator(args.music, args.level, args.sound, args.manual_start)
-    else:
-        from emulator import Emulator
-
-        emulator = Emulator(args.limit_speed, args.music, args.level, args.sound)
+    emulator = FCEUXEmulator(args.music, args.level, args.sound, args.manual_start)
     try:
         _run_with_emulator(args, bot, emulator)
     finally:
@@ -156,7 +192,7 @@ def run_with_emulator(args, bot):
 
 def _run_with_emulator(args, bot, emulator):
     soft_drop = args.drop
-    move_sequence = []
+    frame_sequence = []
     move_count = 0
     lines_completed = 0
     line_combos = Counter()
@@ -164,10 +200,7 @@ def _run_with_emulator(args, bot, emulator):
 
     gs = GameState(args.seed)
     gs.frames_per_cell = frames_per_cell_by_level.get(args.level, 2)
-    if args.emulator_type == "fceux":
-        gs.ms_per_keypress = MS_PER_KEYPRESS_FCEUX
-    offsets = FCEUX_OFFSETS if args.emulator_type == "fceux" else NESTOPIA_OFFSETS
-    detector = Detectorist(offsets)
+    detector = Detectorist(FCEUX_OFFSETS)
 
     expected_state: Union[GameState, None] = None
     last_move_info = None
@@ -233,19 +266,19 @@ def _run_with_emulator(args, bot, emulator):
             emulator.drop_off()
             move_count += 1
             piece_stats[gs.current_piece.name] += 1
-            move_sequence = best_move.to_sequence()
+            frame_sequence = best_move.to_frame_sequence()
             # Use the end state from the bot move
             expected_state = best_move.end_state.clone() if best_move.end_state else gs.clone()
             last_move_info = (
                 f"piece={gs.current_piece.name}, rotations={best_move.rotations}, "
-                f"translation={best_move.translation}, sequence={move_sequence}"
+                f"translation={best_move.translation}, frames={len(frame_sequence)}"
             )
             if args.stats:
                 print(
                     f"Move {move_count}: Piece: {gs.current_piece.name}, "
                     f"Considered {moves_considered} moves in {int(time_taken * 1000)} ms."
                 )
-                print(f"\tSequence: {move_sequence}")
+                print(f"\tFrames: {len(frame_sequence)}")
             # Track lines completed if available
             if hasattr(best_move, "lines_completed") and best_move.lines_completed:
                 lines = best_move.lines_completed
@@ -263,17 +296,12 @@ def _run_with_emulator(args, bot, emulator):
                 bot.update_state(next_piece_gs)
                 next_best_move, next_time_taken, next_moves_considered = bot.get_best_move(args.debug)
 
-        if move_sequence:
+        if frame_sequence:
             move_sequence_executed = True
             next_best_move = None
             _send_start = time.time()
-            if args.emulator_type == "fceux":
-                emulator.send_move_sequence(move_sequence)
-                move_sequence = []
-            else:
-                while move_sequence:
-                    moves = move_sequence.pop(0)
-                    emulator.send_multiple_moves(moves)
+            emulator.send_frame_sequence(frame_sequence)
+            frame_sequence = []
             _send_time += time.time() - _send_start
 
         if soft_drop:
@@ -293,14 +321,7 @@ def _run_with_emulator(args, bot, emulator):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="run tetris bot")
-    parser.add_argument("--emulator", action="store_true", default=False, help="run with emulator")
-    parser.add_argument(
-        "--emulator-type",
-        dest="emulator_type",
-        choices=["nestopia", "fceux"],
-        default="nestopia",
-        help="emulator backend (default: nestopia)",
-    )
+    parser.add_argument("--emulator", action="store_true", default=False, help="run with emulator (FCEUX)")
     parser.add_argument(
         "--manual-start",
         dest="manual_start",
@@ -330,16 +351,15 @@ if __name__ == "__main__":
         default=False,
         help="soft drop pieces",
     )
-    parser.add_argument(
-        "--limit-speed",
-        dest="limit_speed",
-        action="store_true",
-        default=False,
-        help="applies cheat to emulator to limit speed to level 19",
-    )
     parser.add_argument("--sound", action="store_true", default=False, help="enable all sounds")
     parser.add_argument("--music", action="store_true", default=False, help="play music")
     parser.add_argument("--level", default=19, type=int, help="level to start at")
+    parser.add_argument(
+        "--speed",
+        type=float,
+        default=1.0,
+        help="in-memory playback speed multiplier (1.0 = real NES frame rate, 0 = uncapped)",
+    )
     parser.add_argument(
         "--bot-model",
         default="WeightedBotLines",

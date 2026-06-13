@@ -111,6 +111,20 @@ class FCEUXEmulator:
             return
         self._send_command(f"press_seq:{'|'.join(steps)}:{hold_frames}:{gap_frames}")
 
+    def send_frame_sequence(self, frame_sequence: list[tuple]):
+        """Play a per-frame plan: exactly one NES frame per entry, empty = noop.
+
+        `frame_sequence` is a list of one-tuples like `[("rot_cw",), ("noop",),
+        ("move_left",), ...]` (from `BotMove.to_frame_sequence()`). Unlike
+        `send_move_sequence` (which inserts hold+gap frames per keypress), the bridge
+        consumes one frame per entry so the playback matches the placement search's
+        frame-accurate model exactly. An all-noop plan is skipped — gravity falls the
+        piece on its own."""
+        steps = [(self._move_to_button.get(action) or "") for (action,) in frame_sequence]
+        if not any(steps):
+            return
+        self._send_command("frame_seq:" + "|".join(steps))
+
     def drop_on(self):
         if not self._dropping:
             self._send_command("hold:down")
