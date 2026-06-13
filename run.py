@@ -8,6 +8,7 @@ from collections import Counter
 from typing import Union
 
 import cv2
+import numpy as np
 
 from bot import RandomBot, WeightedBot, by_mode, get_pool, shutdown_pool
 from tetris import Board, GameState, Tetrominoes, frames_per_cell_by_level
@@ -70,6 +71,54 @@ def print_board_diff(expected, actual):
                 print(".", end="")
         print("|")
     print("-" * 12)
+
+
+def apply_frame_offset(frame_sequence, offset):
+    """Shift a per-frame plan by `offset` NES frames to test gravity-phase alignment.
+
+    Positive: prepend `offset` noop frames (delays the maneuver relative to the NES
+    gravity clock). Negative: drop that many leading noop frames (advances it), never
+    dropping a real input. At level 19 (frames_per_cell=2) only the parity matters, so
+    testing offset 0 vs 1 covers both possible gravity phases.
+    """
+    if offset > 0:
+        return [("noop",)] * offset + list(frame_sequence)
+    seq = list(frame_sequence)
+    drop = -offset
+    while drop > 0 and seq and seq[0] == ("noop",):
+        seq.pop(0)
+        drop -= 1
+    return seq
+
+
+def classify_placement(planned_from, planned_end, actual):
+    """Compare where a piece was planned to land vs where it actually landed.
+
+    Diffs both the planned end board and the actual board against the shared pre-move
+    baseline to isolate each one's newly-placed cells (clean when no lines cleared).
+    Returns (kind, dcol, drow, n_planned, n_actual) where kind is
+    match / horizontal / vertical / rotation-shape / no-data.
+    """
+    base = planned_from.board != 0
+    pcells = set(zip(*np.nonzero((planned_end.board != 0) & ~base)))
+    acells = set(zip(*np.nonzero((actual.board != 0) & ~base)))
+    if not pcells or not acells:
+        return ("no-data", 0, 0, len(pcells), len(acells))
+    if pcells == acells:
+        return ("match", 0, 0, len(pcells), len(acells))
+
+    def normalized(cells):
+        r0 = min(r for r, _ in cells)
+        c0 = min(c for _, c in cells)
+        return frozenset((r - r0, c - c0) for r, c in cells)
+
+    dcol = min(c for _, c in acells) - min(c for _, c in pcells)
+    drow = min(r for r, _ in acells) - min(r for r, _ in pcells)
+    if normalized(pcells) == normalized(acells):
+        kind = "horizontal" if dcol != 0 else "vertical"
+    else:
+        kind = "rotation-shape"
+    return (kind, dcol, drow, len(pcells), len(acells))
 
 
 def print_final_stats(lines: int, piece_stats: Counter, combos: Counter):
@@ -212,6 +261,12 @@ def _run_with_emulator(args, bot, emulator):
     _send_time = 0.0
     viewer = LiveViewer(window_name="Bot View") if args.visualize else None
     decision_move = None
+    # --diag: compare each piece's planned landing vs where it actually landed.
+    diag_planned_from = None  # board the previous move planned from (baseline)
+    diag_planned_end = None  # planned result board
+    diag_start = None  # (name, rot, x, y) detected at plan time
+    diag_counts = Counter()
+    diag_total = 0
     while True:
         _loop_start = time.time()
         screen = emulator.get_latest_image()
@@ -231,6 +286,16 @@ def _run_with_emulator(args, bot, emulator):
 
         gs.update(detector.board, detector.current_piece, detector.next_piece)
         if gs.new_piece():
+            if args.diag and diag_planned_from is not None:
+                kind, dcol, drow, npc, nac = classify_placement(diag_planned_from, diag_planned_end, gs.board)
+                diag_counts[kind] += 1
+                diag_total += 1
+                name, srot, sx, sy = diag_start
+                print(
+                    f"[diag] piece={name} start=(rot={srot},x={sx},y={sy}) -> {kind.upper()}"
+                    + ("" if kind == "match" else f" dcol={dcol:+d} drow={drow:+d}")
+                    + ("" if npc == nac == 4 else f"  [cells planned={npc} actual={nac}]")
+                )
             if args.debug:
                 now = time.time()
                 cycle = now - _last_new_piece_time
@@ -266,9 +331,23 @@ def _run_with_emulator(args, bot, emulator):
             emulator.drop_off()
             move_count += 1
             piece_stats[gs.current_piece.name] += 1
-            frame_sequence = best_move.to_frame_sequence()
+            frame_sequence = apply_frame_offset(best_move.to_frame_sequence(), args.frame_offset)
             # Use the end state from the bot move
             expected_state = best_move.end_state.clone() if best_move.end_state else gs.clone()
+            if args.diag:
+                cp = gs.current_piece
+                px, py = cp.zero_based_corner_xy
+                diag_start = (cp.name, cp.current_shape_idx, px, py)
+                diag_planned_from = gs.board.clone()
+                diag_planned_end = expected_state.board.clone()
+                detected_cells = int((gs.board.board != 0).sum())
+                end_cells = int((expected_state.board.board != 0).sum())
+                print(f"[diag] plan: detected_board_cells={detected_cells} end_state_cells={end_cells} piece={cp.name}")
+                if move_count <= 2:
+                    print("[diag] detected board at plan time:")
+                    gs.board.print()
+                    print("[diag] planned end_state board:")
+                    expected_state.board.print()
             last_move_info = (
                 f"piece={gs.current_piece.name}, rotations={best_move.rotations}, "
                 f"translation={best_move.translation}, frames={len(frame_sequence)}"
@@ -278,7 +357,7 @@ def _run_with_emulator(args, bot, emulator):
                     f"Move {move_count}: Piece: {gs.current_piece.name}, "
                     f"Considered {moves_considered} moves in {int(time_taken * 1000)} ms."
                 )
-                print(f"\tFrames: {len(frame_sequence)}")
+                print(f"\tFrames: {len(frame_sequence)} (offset {args.frame_offset})")
             # Track lines completed if available
             if hasattr(best_move, "lines_completed") and best_move.lines_completed:
                 lines = best_move.lines_completed
@@ -317,6 +396,13 @@ def _run_with_emulator(args, bot, emulator):
         viewer.close()
     print("Game Over")
     print_final_stats(lines_completed, piece_stats, line_combos)
+    if args.diag and diag_total:
+        print("\n=== Placement diagnostics (planned vs actual landing) ===")
+        match = diag_counts.get("match", 0)
+        print(f"Pieces compared: {diag_total}  |  landed as planned: {match} ({100 * match / diag_total:.0f}%)")
+        for kind in ("horizontal", "vertical", "rotation-shape", "no-data"):
+            if diag_counts.get(kind):
+                print(f"  {kind:14}: {diag_counts[kind]}")
 
 
 if __name__ == "__main__":
@@ -371,6 +457,20 @@ if __name__ == "__main__":
         action="store_true",
         default=False,
         help="enable debug info to be logged",
+    )
+    parser.add_argument(
+        "--diag",
+        action="store_true",
+        default=False,
+        help="emulator: log each piece's planned vs actual landing and a miss-type summary",
+    )
+    parser.add_argument(
+        "--frame-offset",
+        dest="frame_offset",
+        type=int,
+        default=0,
+        help="shift the emulator per-frame plan by N frames to test gravity-phase sync "
+        "(positive = prepend noops; at level 19 try 0 vs 1)",
     )
     parser.add_argument("--scoring", choices=["v1", "v2"], default="v2")
     parser.add_argument(
