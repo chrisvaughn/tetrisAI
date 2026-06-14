@@ -311,18 +311,28 @@ local function steer_decide()
             if cooldown > 0 then
                 cooldown = cooldown - 1
             else
+                -- Rotate AND translate in the same tap (NES processes A + direction
+                -- together) so a piece needing both converges ~2x faster — critical for
+                -- reaching far columns on a tall stack. Any transient pivot offset while
+                -- mid-rotation self-corrects once rotation completes and we keep tracking
+                -- the target column. No oscillation: we only ever tap toward the target.
                 local tpx = target_px_for_row(py)
+                local acted = false
                 if not orient_matches(oid, cur_oid) then
-                    buttons["A"] = true -- one CW rotation tap
-                    cooldown = MOVE_PERIOD
-                elseif tpx and px < tpx then
+                    buttons["A"] = true -- rotate toward target orientation
+                    acted = true
+                end
+                if tpx and px < tpx then
                     buttons["right"] = true
-                    cooldown = MOVE_PERIOD
+                    acted = true
                 elseif tpx and px > tpx then
                     buttons["left"] = true
+                    acted = true
+                end
+                if acted then
                     cooldown = MOVE_PERIOD
                 end
-                -- aligned: no horizontal input, let gravity drop the piece
+                -- aligned (orientation + column): no input, let gravity drop the piece
             end
         end
     end
