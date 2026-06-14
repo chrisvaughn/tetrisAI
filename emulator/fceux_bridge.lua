@@ -39,6 +39,19 @@
 
 local CMD_FILE = "/tmp/fceux_tetris_cmd"
 local ACK_FILE = "/tmp/fceux_tetris_ack"
+local DEBUG_FILE = "/tmp/fceux_tetris_debug.log"
+local STEER_DEBUG = false -- set true to trace steering to DEBUG_FILE (per-frame piece state)
+
+local function debug_log(msg)
+    if not STEER_DEBUG then
+        return
+    end
+    local f = io.open(DEBUG_FILE, "a")
+    if f then
+        f:write(msg .. "\n")
+        f:close()
+    end
+end
 
 local state = "idle"
 local press_keys = {}
@@ -58,11 +71,14 @@ local frame_queue = {}
 local frame_idx = 0
 
 -- steer (closed-loop) state.
-local RAM_PLAY_STATE = 0x0048 -- 10=playing, 5=line-clear, 6=ARE
+local RAM_PLAY_STATE = 0x0048 -- play state (controllable falling piece reads as 1, not 10)
 local RAM_PIECE_X = 0x0060 -- current piece pivot column
 local RAM_PIECE_Y = 0x0061 -- current piece pivot row
 local RAM_ORIENT = 0x0042 -- orientation id (0-18; 0x13=19 sentinel)
+local RAM_NEXT = 0x00BF -- next-piece id (changes when a piece locks)
+local PLAY_CONTROLLABLE = 1 -- $0048 value while the piece is falling/controllable
 local MOVE_PERIOD = 1 -- release frames between taps (press 1 + release 1 = 1 move / 2 frames)
+local prev_py = 99 -- previous frame's pivot row, for spawn (py-reset) detection
 
 local pending_oid = nil -- buffered target orientation
 local pending_waypoints = {} -- buffered [{py_end, px}, ...]
@@ -71,7 +87,11 @@ local cur_oid = nil -- active target orientation
 local cur_waypoints = {} -- active waypoints
 local steering = false -- currently steering a controllable piece
 local cooldown = 0 -- frames to wait (release) before the next tap
-local was_playing = false -- previous frame's "piece controllable" state, for lock detection
+local steer_dbg_frame = 0 -- counts steer frames for capped debug logging
+-- Buttons to apply next frame. RAM reads only return valid values in registerafter (the
+-- logger reads there too); joypad.set only takes effect in registerbefore. So we DECIDE in
+-- registerafter (steer_decide) and APPLY in registerbefore (on_frame) — a 1-frame pipeline.
+local steer_buttons = {}
 
 local function write_ack()
     local f = io.open(ACK_FILE, "w")
@@ -194,6 +214,7 @@ local function process_command(line)
         end
         pending_set = true
         state = "steer"
+        debug_log("steer cmd: oid=" .. tostring(pending_oid) .. " n_wps=" .. #pending_waypoints)
         write_ack() -- ack = "target buffered" (steering runs autonomously; lock is detected via RAM)
 
     elseif cmd == "hold" then
@@ -226,7 +247,12 @@ local function target_px_for_row(py)
     return nil
 end
 
-local function steer_tick()
+-- Runs in registerafter: RAM holds valid end-of-frame values here. Reads the live piece,
+-- decides this piece's input, and stores it in steer_buttons for the next registerbefore.
+local function steer_decide()
+    if state ~= "steer" then
+        return
+    end
     -- New steer commands may arrive while we're steering (e.g. the next piece's target).
     local line = read_command()
     if line then process_command(line) end
@@ -237,23 +263,54 @@ local function steer_tick()
     end
 
     local play = memory.readbyte(RAM_PLAY_STATE)
-    if play == 10 then
-        -- Adopt a buffered target when a controllable piece appears and we aren't already
-        -- steering one (covers both spawn-time arming and a slightly-late target).
+    local oid = memory.readbyte(RAM_ORIENT)
+    local px = memory.readbyte(RAM_PIECE_X)
+    local py = memory.readbyte(RAM_PIECE_Y)
+    local nxt = memory.readbyte(RAM_NEXT)
+
+    steer_dbg_frame = steer_dbg_frame + 1
+    if steer_dbg_frame <= 200 then
+        debug_log(
+            "f="
+                .. steer_dbg_frame
+                .. " play="
+                .. play
+                .. " oid="
+                .. oid
+                .. " px="
+                .. px
+                .. " py="
+                .. py
+                .. " next="
+                .. nxt
+                .. " steering="
+                .. tostring(steering)
+        )
+    end
+
+    local controllable = (play == PLAY_CONTROLLABLE)
+
+    -- New piece: the pivot row resets to the spawn area (py drops sharply). Stop steering so
+    -- the next target gets adopted for the new piece. Robust to same-type next pieces.
+    if py + 2 < prev_py then
+        steering = false
+    end
+    prev_py = py
+
+    if controllable then
+        -- Adopt a buffered target when a controllable piece appears and we aren't steering one.
         if (not steering) and pending_set then
             cur_oid = pending_oid
             cur_waypoints = pending_waypoints
             steering = true
             pending_set = false
             cooldown = 0
+            debug_log("adopt oid=" .. tostring(cur_oid) .. " n_wps=" .. #cur_waypoints .. " at py=" .. py)
         end
         if steering then
             if cooldown > 0 then
                 cooldown = cooldown - 1
             else
-                local oid = memory.readbyte(RAM_ORIENT)
-                local px = memory.readbyte(RAM_PIECE_X)
-                local py = memory.readbyte(RAM_PIECE_Y)
                 local tpx = target_px_for_row(py)
                 if not orient_matches(oid, cur_oid) then
                     buttons["A"] = true -- one CW rotation tap
@@ -268,21 +325,15 @@ local function steer_tick()
                 -- aligned: no horizontal input, let gravity drop the piece
             end
         end
-        was_playing = true
-    else
-        -- Not controllable (line-clear / ARE). If we were steering, the piece just locked.
-        if was_playing and steering then
-            steering = false
-        end
-        was_playing = false
     end
 
-    joypad.set(1, buttons)
+    steer_buttons = buttons -- applied next frame in registerbefore
 end
 
 local function on_frame_inner()
     if state == "steer" then
-        steer_tick()
+        -- Apply the input decided last frame in steer_decide (registerafter).
+        joypad.set(1, steer_buttons)
         return
     end
 
@@ -334,6 +385,7 @@ local function on_frame()
     local ok, err = pcall(on_frame_inner)
     if not ok then
         print("TetrisAI bridge error: " .. tostring(err))
+        debug_log("ERROR: " .. tostring(err))
         if state == "steer" then
             -- Keep steering across a transient error; just drop this frame's tap.
             cooldown = 0
@@ -350,5 +402,21 @@ local function on_frame()
     end
 end
 
-emu.registerbefore(on_frame)
+local function on_frame_after()
+    local ok, err = pcall(steer_decide)
+    if not ok then
+        print("TetrisAI bridge error (after): " .. tostring(err))
+        debug_log("ERROR(after): " .. tostring(err))
+        cooldown = 0
+    end
+end
+
+-- Fresh debug log each load.
+local _df = io.open(DEBUG_FILE, "w")
+if _df then
+    _df:close()
+end
+
+emu.registerbefore(on_frame) -- apply inputs (joypad.set works here)
+emu.registerafter(on_frame_after) -- read RAM + decide steering (valid values here)
 print("TetrisAI FCEUX bridge loaded. Waiting for commands on " .. CMD_FILE)
