@@ -230,7 +230,7 @@ def run_in_memory(args, bot):
 
 
 def run_with_emulator(args, bot):
-    from emulator import FCEUXEmulator
+    from emulator.fceux import FCEUXEmulator
 
     emulator = FCEUXEmulator(args.music, args.level, args.sound, args.manual_start)
     try:
