@@ -5,8 +5,17 @@
 --   press:<buttons>:<hold_frames>:<gap_frames>
 --   press_seq:<step>|<step>|...:<hold_frames>:<gap_frames>
 --   frame_seq:<frame>|<frame>|...
+--   steer:<orient_id>:<py0>=<px0>,<py1>=<px1>,...
 --   hold:<button>
 --   release:<button>
+--
+-- steer = closed-loop reactive control (Phase 3). The bridge reads the live piece
+-- state from NES RAM each frame and steers the real piece to a target: rotate to
+-- <orient_id>, then move the pivot column toward the waypoint column for the piece's
+-- current row (the first waypoint whose py >= the current row, else the last). This is
+-- robust to Python/vision/IPC latency because the loop reacts to the actual piece every
+-- frame inside the emulator. A steer command buffers a target ("pending"); the bridge
+-- promotes it to active the moment a piece is controllable, and stops when it locks.
 --
 -- Buttons are comma-separated NES names: A, B, start, select, up, down, left, right
 -- For press_seq, each <step> is itself a comma-separated set of buttons to
@@ -47,6 +56,22 @@ local seq_gap_frames = 0
 -- frame_seq queue: list of button-sets (tables), one applied per NES frame.
 local frame_queue = {}
 local frame_idx = 0
+
+-- steer (closed-loop) state.
+local RAM_PLAY_STATE = 0x0048 -- 10=playing, 5=line-clear, 6=ARE
+local RAM_PIECE_X = 0x0060 -- current piece pivot column
+local RAM_PIECE_Y = 0x0061 -- current piece pivot row
+local RAM_ORIENT = 0x0042 -- orientation id (0-18; 0x13=19 sentinel)
+local MOVE_PERIOD = 1 -- release frames between taps (press 1 + release 1 = 1 move / 2 frames)
+
+local pending_oid = nil -- buffered target orientation
+local pending_waypoints = {} -- buffered [{py_end, px}, ...]
+local pending_set = false
+local cur_oid = nil -- active target orientation
+local cur_waypoints = {} -- active waypoints
+local steering = false -- currently steering a controllable piece
+local cooldown = 0 -- frames to wait (release) before the next tap
+local was_playing = false -- previous frame's "piece controllable" state, for lock detection
 
 local function write_ack()
     local f = io.open(ACK_FILE, "w")
@@ -156,6 +181,21 @@ local function process_command(line)
             -- ack comes after the last frame is applied
         end
 
+    elseif cmd == "steer" then
+        pending_oid = tonumber(parts[2])
+        pending_waypoints = {}
+        if parts[3] then
+            for pair in parts[3]:gmatch("[^,]+") do
+                local py, px = pair:match("(%-?%d+)=(%-?%d+)")
+                if py then
+                    pending_waypoints[#pending_waypoints + 1] = { tonumber(py), tonumber(px) }
+                end
+            end
+        end
+        pending_set = true
+        state = "steer"
+        write_ack() -- ack = "target buffered" (steering runs autonomously; lock is detected via RAM)
+
     elseif cmd == "hold" then
         if parts[2] then
             hold_keys[parts[2]] = true
@@ -170,7 +210,82 @@ local function process_command(line)
     end
 end
 
+-- Orientation 17 and 19 are both "I vertical" (NES uses the 0x13 sentinel after some
+-- rotations); treat them as equivalent so steering doesn't chase a phantom mismatch.
+local function orient_matches(oid, target)
+    if oid == target then return true end
+    local i_vert = (oid == 17 or oid == 19) and (target == 17 or target == 19)
+    return i_vert
+end
+
+local function target_px_for_row(py)
+    for _, wp in ipairs(cur_waypoints) do
+        if wp[1] >= py then return wp[2] end
+    end
+    if #cur_waypoints > 0 then return cur_waypoints[#cur_waypoints][2] end
+    return nil
+end
+
+local function steer_tick()
+    -- New steer commands may arrive while we're steering (e.g. the next piece's target).
+    local line = read_command()
+    if line then process_command(line) end
+
+    local buttons = {}
+    for k, _ in pairs(hold_keys) do
+        buttons[k] = true
+    end
+
+    local play = memory.readbyte(RAM_PLAY_STATE)
+    if play == 10 then
+        -- Adopt a buffered target when a controllable piece appears and we aren't already
+        -- steering one (covers both spawn-time arming and a slightly-late target).
+        if (not steering) and pending_set then
+            cur_oid = pending_oid
+            cur_waypoints = pending_waypoints
+            steering = true
+            pending_set = false
+            cooldown = 0
+        end
+        if steering then
+            if cooldown > 0 then
+                cooldown = cooldown - 1
+            else
+                local oid = memory.readbyte(RAM_ORIENT)
+                local px = memory.readbyte(RAM_PIECE_X)
+                local py = memory.readbyte(RAM_PIECE_Y)
+                local tpx = target_px_for_row(py)
+                if not orient_matches(oid, cur_oid) then
+                    buttons["A"] = true -- one CW rotation tap
+                    cooldown = MOVE_PERIOD
+                elseif tpx and px < tpx then
+                    buttons["right"] = true
+                    cooldown = MOVE_PERIOD
+                elseif tpx and px > tpx then
+                    buttons["left"] = true
+                    cooldown = MOVE_PERIOD
+                end
+                -- aligned: no horizontal input, let gravity drop the piece
+            end
+        end
+        was_playing = true
+    else
+        -- Not controllable (line-clear / ARE). If we were steering, the piece just locked.
+        if was_playing and steering then
+            steering = false
+        end
+        was_playing = false
+    end
+
+    joypad.set(1, buttons)
+end
+
 local function on_frame_inner()
+    if state == "steer" then
+        steer_tick()
+        return
+    end
+
     if state == "pressing" then
         press_frames_left = press_frames_left - 1
         if press_frames_left <= 0 then
@@ -219,14 +334,19 @@ local function on_frame()
     local ok, err = pcall(on_frame_inner)
     if not ok then
         print("TetrisAI bridge error: " .. tostring(err))
-        -- reset to idle so we can keep going
-        state = "idle"
-        press_keys = {}
-        press_queue = {}
-        press_queue_idx = 0
-        frame_queue = {}
-        frame_idx = 0
-        write_ack()
+        if state == "steer" then
+            -- Keep steering across a transient error; just drop this frame's tap.
+            cooldown = 0
+        else
+            -- reset to idle so we can keep going
+            state = "idle"
+            press_keys = {}
+            press_queue = {}
+            press_queue_idx = 0
+            frame_queue = {}
+            frame_idx = 0
+            write_ack()
+        end
     end
 end
 

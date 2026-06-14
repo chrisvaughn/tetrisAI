@@ -125,6 +125,14 @@ class FCEUXEmulator:
             return
         self._send_command("frame_seq:" + "|".join(steps))
 
+    def send_target(self, orient_id: int, waypoints: list[tuple]):
+        """Hand the closed-loop bridge a steering target: a final NES orientation id and a
+        per-row pivot-column schedule [(py_end, px), ...]. The bridge buffers it and steers
+        the real piece there via RAM feedback (rotate, then track the column per row). The
+        ack is immediate ("target buffered") — steering and lock detection happen in Lua."""
+        wps = ",".join(f"{py}={px}" for py, px in waypoints)
+        self._send_command(f"steer:{orient_id}:{wps}")
+
     def drop_on(self):
         if not self._dropping:
             self._send_command("hold:down")

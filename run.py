@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from bot import RandomBot, WeightedBot, by_mode, get_pool, shutdown_pool
+from emulator.nes_targeting import target_for
 from tetris import Board, GameState, Tetrominoes, frames_per_cell_by_level
 from tetris.constants import MS_PER_FRAME
 from tetris.frame_player import step_piece
@@ -71,24 +72,6 @@ def print_board_diff(expected, actual):
                 print(".", end="")
         print("|")
     print("-" * 12)
-
-
-def apply_frame_offset(frame_sequence, offset):
-    """Shift a per-frame plan by `offset` NES frames to test gravity-phase alignment.
-
-    Positive: prepend `offset` noop frames (delays the maneuver relative to the NES
-    gravity clock). Negative: drop that many leading noop frames (advances it), never
-    dropping a real input. At level 19 (frames_per_cell=2) only the parity matters, so
-    testing offset 0 vs 1 covers both possible gravity phases.
-    """
-    if offset > 0:
-        return [("noop",)] * offset + list(frame_sequence)
-    seq = list(frame_sequence)
-    drop = -offset
-    while drop > 0 and seq and seq[0] == ("noop",):
-        seq.pop(0)
-        drop -= 1
-    return seq
 
 
 def classify_placement(planned_from, planned_end, actual):
@@ -240,8 +223,6 @@ def run_with_emulator(args, bot):
 
 
 def _run_with_emulator(args, bot, emulator):
-    soft_drop = args.drop
-    frame_sequence = []
     move_count = 0
     lines_completed = 0
     line_combos = Counter()
@@ -253,12 +234,9 @@ def _run_with_emulator(args, bot, emulator):
 
     expected_state: Union[GameState, None] = None
     last_move_info = None
-    move_sequence_executed = False
-    next_best_move, next_time_taken, next_moves_considered = None, None, None
     _diag_frame = 0
     _last_new_piece_time = time.time()
     _screen_wait_time = 0.0
-    _send_time = 0.0
     viewer = LiveViewer(window_name="Bot View") if args.visualize else None
     decision_move = None
     # --diag: compare each piece's planned landing vs where it actually landed.
@@ -299,39 +277,30 @@ def _run_with_emulator(args, bot, emulator):
             if args.debug:
                 now = time.time()
                 cycle = now - _last_new_piece_time
-                print(
-                    f"[timing] piece cycle: {cycle * 1000:.0f}ms "
-                    f"(screen_wait={_screen_wait_time * 1000:.0f}ms, send={_send_time * 1000:.0f}ms)"
-                )
+                print(f"[timing] piece cycle: {cycle * 1000:.0f}ms (screen_wait={_screen_wait_time * 1000:.0f}ms)")
                 _last_new_piece_time = now
                 _screen_wait_time = 0.0
-                _send_time = 0.0
-            if expected_state is not None and not gs.board.compare(expected_state.board) or next_best_move is None:
-                if expected_state is not None and args.debug:
-                    print("Board state not the same")
-                    print(f"Last move: {last_move_info}")
-                    print("Expected:")
-                    expected_state.board.print()
-                    print("Actual:")
-                    gs.board.print()
-                    print_board_diff(expected_state.board, gs.board)
-                    print("\n")
-                # re-plan best move with current board state
-                print("Re-planning best move")
-                bot.update_state(gs)
-                best_move, time_taken, moves_considered = bot.get_best_move(args.debug)
-            else:
-                best_move, time_taken, moves_considered = (
-                    next_best_move,
-                    next_time_taken,
-                    next_moves_considered,
-                )
+            if expected_state is not None and not gs.board.compare(expected_state.board) and args.debug:
+                print("Board state not the same")
+                print(f"Last move: {last_move_info}")
+                print("Expected:")
+                expected_state.board.print()
+                print("Actual:")
+                gs.board.print()
+                print_board_diff(expected_state.board, gs.board)
+                print("\n")
+            # Plan from the current detected state; the closed-loop bridge steers reactively,
+            # so a few frames of planning latency is fine (it adjusts every frame).
+            bot.update_state(gs)
+            best_move, time_taken, moves_considered = bot.get_best_move(args.debug)
 
-            move_sequence_executed = False
             emulator.drop_off()
             move_count += 1
             piece_stats[gs.current_piece.name] += 1
-            frame_sequence = apply_frame_offset(best_move.to_frame_sequence(), args.frame_offset)
+            # Compute the NES steering target and hand it to the bridge (buffered; the bridge
+            # adopts it the moment the piece is controllable and steers via RAM feedback).
+            orient_id, waypoints = target_for(best_move, gs)
+            emulator.send_target(orient_id, waypoints)
             # Use the end state from the bot move
             expected_state = best_move.end_state.clone() if best_move.end_state else gs.clone()
             if args.diag:
@@ -350,41 +319,20 @@ def _run_with_emulator(args, bot, emulator):
                     expected_state.board.print()
             last_move_info = (
                 f"piece={gs.current_piece.name}, rotations={best_move.rotations}, "
-                f"translation={best_move.translation}, frames={len(frame_sequence)}"
+                f"translation={best_move.translation}, target=(oid={orient_id}, wps={waypoints})"
             )
             if args.stats:
                 print(
                     f"Move {move_count}: Piece: {gs.current_piece.name}, "
                     f"Considered {moves_considered} moves in {int(time_taken * 1000)} ms."
                 )
-                print(f"\tFrames: {len(frame_sequence)} (offset {args.frame_offset})")
+                print(f"\tTarget: orient={orient_id} waypoints={waypoints}")
             # Track lines completed if available
             if hasattr(best_move, "lines_completed") and best_move.lines_completed:
                 lines = best_move.lines_completed
                 line_combos[lines] += 1
                 lines_completed += lines
             decision_move = best_move
-        elif move_sequence_executed and next_best_move is None:
-            # we can plan the next move based on the expected board state and the next piece
-            next_piece = detector.detect_next_piece()
-            if next_piece:
-                # use best move computed with "next piece" and expected board state
-                next_piece_gs = GameState()
-                next_piece.set_position(6, 1)
-                next_piece_gs.update(expected_state.board, next_piece, None)
-                bot.update_state(next_piece_gs)
-                next_best_move, next_time_taken, next_moves_considered = bot.get_best_move(args.debug)
-
-        if frame_sequence:
-            move_sequence_executed = True
-            next_best_move = None
-            _send_start = time.time()
-            emulator.send_frame_sequence(frame_sequence)
-            frame_sequence = []
-            _send_time += time.time() - _send_start
-
-        if soft_drop:
-            emulator.drop_on()
 
         if viewer is not None:
             info = {"Move": move_count, "Lines": lines_completed}
@@ -463,14 +411,6 @@ if __name__ == "__main__":
         action="store_true",
         default=False,
         help="emulator: log each piece's planned vs actual landing and a miss-type summary",
-    )
-    parser.add_argument(
-        "--frame-offset",
-        dest="frame_offset",
-        type=int,
-        default=0,
-        help="shift the emulator per-frame plan by N frames to test gravity-phase sync "
-        "(positive = prepend noops; at level 19 try 0 vs 1)",
     )
     parser.add_argument("--scoring", choices=["v1", "v2"], default="v2")
     parser.add_argument(
