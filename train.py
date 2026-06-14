@@ -44,6 +44,7 @@ class GenomeFitness:
         beam_width=None,
         fitness_fraction=0.33,
         soft_drop_score=False,
+        consistency=False,
     ):
         self.piece_lists = piece_lists
         self.result_key = result_key
@@ -54,6 +55,7 @@ class GenomeFitness:
         self.beam_width = beam_width
         self.fitness_fraction = fitness_fraction
         self.soft_drop_score = soft_drop_score
+        self.consistency = consistency
 
     def __call__(self, weights):
         bot = create_bot(
@@ -69,8 +71,16 @@ class GenomeFitness:
             result = simulate_game(bot, piece_list, max_lines=self.max_lines, soft_drop_score=self.soft_drop_score)
             results.append(result[self.result_key])
         results = sorted(results)
-        results = results[int(len(results) * (1 - self.fitness_fraction)) :]
-        return sum(results) / len(results)
+        n = len(results)
+        if self.consistency:
+            # Optimize the WORST fraction (raise the floor) so the genome rarely tops out
+            # early — robust/consistent play rather than an occasional high-ceiling game.
+            k = max(1, int(n * self.fitness_fraction))
+            selected = results[:k]
+        else:
+            # Optimize the BEST fraction (ceiling) — the original top-fraction average.
+            selected = results[int(n * (1 - self.fitness_fraction)) :]
+        return sum(selected) / len(selected)
 
 
 def main(args):
@@ -131,6 +141,7 @@ def main(args):
             args.beam_width,
             args.fitness_fraction,
             args.soft_drop_score,
+            args.consistency,
         ),
         "lines": top_two_thirds_avg_of(
             piece_lists,
@@ -141,6 +152,7 @@ def main(args):
             args.lookahead,
             args.beam_width,
             args.fitness_fraction,
+            consistency=args.consistency,
         ),
     }
     ga = GA(
@@ -190,6 +202,7 @@ def top_two_thirds_avg_of(
     beam_width=None,
     fitness_fraction=0.33,
     soft_drop_score=False,
+    consistency=False,
 ):
     return GenomeFitness(
         piece_lists,
@@ -201,6 +214,7 @@ def top_two_thirds_avg_of(
         beam_width,
         fitness_fraction,
         soft_drop_score,
+        consistency,
     )
 
 
@@ -363,7 +377,15 @@ if __name__ == "__main__":
         dest="fitness_fraction",
         type=float,
         default=0.33,
-        help="top fraction of games used for fitness (default: 0.33)",
+        help="fraction of games averaged for fitness (default: 0.33). Top fraction by "
+        "default; with --consistency, the WORST fraction.",
+    )
+    parser.add_argument(
+        "--consistency",
+        action="store_true",
+        default=False,
+        help="optimize the worst fraction of games (raise the floor) instead of the best, "
+        "for low-variance/robust play that rarely tops out early",
     )
     parser.add_argument(
         "--seed-file",
