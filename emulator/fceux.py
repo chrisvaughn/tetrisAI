@@ -128,10 +128,18 @@ class FCEUXEmulator:
     def send_target(self, orient_id: int, waypoints: list[tuple]):
         """Hand the closed-loop bridge a steering target: a final NES orientation id and a
         per-row pivot-column schedule [(py_end, px), ...]. The bridge buffers it and steers
-        the real piece there via RAM feedback (rotate, then track the column per row). The
-        ack is immediate ("target buffered") — steering and lock detection happen in Lua."""
+        the real piece there via RAM feedback (rotate, then track the column per row).
+
+        Fire-and-forget: we do NOT block on an ack. The bridge steers autonomously, so a
+        stuck/late ack must never freeze us — otherwise the NES keeps dropping pieces
+        uncontrolled during the wait and cascades to a top-out. A rare dropped command just
+        means one unsteered piece; the next piece's target self-corrects. The command file
+        is written atomically (temp + rename) so the bridge never reads a partial line."""
         wps = ",".join(f"{py}={px}" for py, px in waypoints)
-        self._send_command(f"steer:{orient_id}:{wps}")
+        tmp = CMD_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(f"steer:{orient_id}:{wps}\n")
+        os.replace(tmp, CMD_FILE)
 
     def drop_on(self):
         if not self._dropping:
