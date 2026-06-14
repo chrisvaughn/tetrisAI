@@ -202,6 +202,28 @@ def make_canvas(bots, cols, cell, generation_stats):
     return canvas
 
 
+def nice_step(value_range, target_ticks=8):
+    """Round value_range/target_ticks up to a 'nice' number (1/2/2.5/5 × 10^k) so the
+    Y axis has ~target_ticks gridlines regardless of magnitude (line counts ~230 or
+    score ~400k)."""
+    if value_range <= 0:
+        return 1
+    raw = value_range / target_ticks
+    mag = 10 ** math.floor(math.log10(raw))
+    for m in (1, 2, 2.5, 5, 10):
+        if m * mag >= raw:
+            return max(1, int(m * mag))
+    return max(1, int(10 * mag))
+
+
+def fmt_value(v):
+    """Compact axis label: 142 -> '142', 100000 -> '100k', 2500 -> '2.5k'."""
+    v = int(round(v))
+    if abs(v) >= 1000:
+        return f"{v / 1000:g}k"
+    return str(v)
+
+
 def make_stats_canvas(generation_stats, width, height):
     canvas = np.zeros((height, width, 3), dtype=np.uint8)
     cv2.putText(canvas, "1:Games  2:Stats  Q:Quit", (5, height - 8), cv2.FONT_HERSHEY_PLAIN, 1.0, COLOR_BORDER, 1)
@@ -237,12 +259,12 @@ def make_stats_canvas(generation_stats, width, height):
         y = mt + ph - int((v - v0) / vr * ph)
         return x, max(mt, min(mt + ph, y))
 
-    # Y-axis grid and labels
-    v_step = 25
+    # Y-axis grid and labels — adaptive step so it works for line counts and 400k+ scores
+    v_step = nice_step(v1)
     for v in range(0, int(v1) + 1, v_step):
         _, y = px(g0, v)
         cv2.line(canvas, (ml, y), (ml + pw, y), (40, 40, 40), 1)
-        cv2.putText(canvas, str(v), (ml - 40, y + 4), cv2.FONT_HERSHEY_PLAIN, 0.9, COLOR_TEXT, 1)
+        cv2.putText(canvas, fmt_value(v), (ml - 40, y + 4), cv2.FONT_HERSHEY_PLAIN, 0.9, COLOR_TEXT, 1)
 
     # X-axis grid and labels — pick a round step that gives ~8 ticks
     raw_step = max(1, gr // 8)
