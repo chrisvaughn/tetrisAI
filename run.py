@@ -80,13 +80,17 @@ def classify_placement(planned_from, planned_end, actual):
     Diffs both the planned end board and the actual board against the shared pre-move
     baseline to isolate each one's newly-placed cells (clean when no lines cleared).
     Returns (kind, dcol, drow, n_planned, n_actual) where kind is
-    match / horizontal / vertical / rotation-shape / no-data.
+    match / horizontal / vertical / rotation-shape / board-diff.
     """
     base = planned_from.board != 0
     pcells = set(zip(*np.nonzero((planned_end.board != 0) & ~base)))
     acells = set(zip(*np.nonzero((actual.board != 0) & ~base)))
     if not pcells or not acells:
-        return ("no-data", 0, 0, len(pcells), len(acells))
+        # The piece cleared line(s), so the per-cell diff can't isolate it. Fall back to
+        # comparing the full predicted vs actual boards: equal = the placement matched.
+        if np.array_equal(planned_end.board, actual.board):
+            return ("match", 0, 0, len(pcells), len(acells))
+        return ("board-diff", 0, 0, len(pcells), len(acells))
     if pcells == acells:
         return ("match", 0, 0, len(pcells), len(acells))
 
@@ -348,7 +352,7 @@ def _run_with_emulator(args, bot, emulator):
         print("\n=== Placement diagnostics (planned vs actual landing) ===")
         match = diag_counts.get("match", 0)
         print(f"Pieces compared: {diag_total}  |  landed as planned: {match} ({100 * match / diag_total:.0f}%)")
-        for kind in ("horizontal", "vertical", "rotation-shape", "no-data"):
+        for kind in ("horizontal", "vertical", "rotation-shape", "board-diff"):
             if diag_counts.get(kind):
                 print(f"  {kind:14}: {diag_counts[kind]}")
 
