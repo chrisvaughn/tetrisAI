@@ -23,6 +23,7 @@ class Weights:
     total_cells: float = 0
     total_weighted_cells: float = 0
     row_transitions: float = 0
+    right_well: float = 0
     move_cost: float = 0
 
 
@@ -197,10 +198,12 @@ class Evaluator:
             "absolute_height": state.absolute_height(),
             "total_cells": cells,
             "total_weighted_cells": weighted_cells,
+            "right_well": state.right_well(),
         }
         score = 0
         for k in values.keys():
-            score += getattr(self._weights, k) * values[k]
+            # getattr default keeps older saved genomes (pickled before a weight existed) working.
+            score += getattr(self._weights, k, 0.0) * values[k]
         unreachable = state.unreachable_cells()
         if unreachable > 0:
             score -= 1000 * unreachable

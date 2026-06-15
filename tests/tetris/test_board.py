@@ -71,3 +71,21 @@ def test_unreachable_cells_partial_seal():
     b = Board(board)
     # Everything below row 5 is still reachable via col 9
     assert b.count_unreachable_cells() == 0
+
+
+def _board_from_heights(heights):
+    arr = np.zeros((20, 10), dtype=int)
+    for c, h in enumerate(heights):
+        if h > 0:
+            arr[20 - h :, c] = 1
+    return Board(board=arr)
+
+
+def test_right_well_ready():
+    assert _board_from_heights([0] * 10).right_well_ready() == 0  # empty
+    assert _board_from_heights([4] * 9 + [0]).right_well_ready() == 4  # tetris-ready right well
+    assert _board_from_heights([2] * 9 + [0]).right_well_ready() == 2  # building (depth 2)
+    assert _board_from_heights([4] * 10).right_well_ready() == 0  # col 9 not open
+    assert _board_from_heights([4, 4, 4, 4, 4, 0, 4, 4, 4, 4]).right_well_ready() == 0  # middle well, not right
+    assert _board_from_heights([6] * 9 + [0]).right_well_ready() == 4  # capped at 4
+    assert _board_from_heights([4, 4, 4, 3, 4, 4, 4, 4, 4, 0]).right_well_ready() == 3  # notch in 0-8 lowers readiness

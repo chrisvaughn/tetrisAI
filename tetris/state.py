@@ -269,6 +269,9 @@ class GameState:
     def well_cells(self) -> int:
         return self.board.count_well_cells()
 
+    def right_well(self) -> int:
+        return self.board.right_well_ready()
+
     def count_cells(self) -> (int, int):
         return self.board.count_cells()
 
