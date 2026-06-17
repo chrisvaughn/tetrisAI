@@ -24,6 +24,7 @@ class Weights:
     total_weighted_cells: float = 0
     row_transitions: float = 0
     right_well: float = 0
+    burn: float = 0
     move_cost: float = 0
 
 
@@ -182,11 +183,32 @@ class Evaluator:
             score -= 1000 * spawn_blocked
         return score, {"values": values, "weights": self._weights}
 
+    # Stack height (tallest column, 0-20) at/above which clearing 1-3 lines is treated
+    # as survival rather than a wasted well — no burn penalty applies in this zone.
+    _BURN_DANGER_HEIGHT = 14
+
+    @staticmethod
+    def _burn_value(lines: int, state: GameState) -> float:
+        """Magnitude of a "burn": clearing 1-3 lines instead of saving the well for a
+        Tetris. 0 for no clear and for a Tetris (4 lines). For a 1-3 line clear it is
+        the number of lines burned, scaled DOWN as the post-clear stack nears the danger
+        zone (clearing to survive a tall board must not be punished). Pair with a negative
+        weight so the bot only opens its well for a Tetris while it still has room.
+        """
+        if lines <= 0 or lines >= 4:
+            return 0.0
+        height = state.absolute_height()
+        if height >= Evaluator._BURN_DANGER_HEIGHT:
+            return 0.0
+        safety = (Evaluator._BURN_DANGER_HEIGHT - height) / Evaluator._BURN_DANGER_HEIGHT
+        return lines * safety
+
     def scoring_v2(self, state: GameState) -> Tuple[float, dict]:
         holes, depth_weighted = state.count_holes()
         cells, weighted_cells = state.count_cells()
+        lines = state.check_full_lines()
         values = {
-            "lines": state.check_full_lines(),
+            "lines": lines,
             "well_cells": state.well_cells(),
             "deep_well_count": state.deep_well_count(),
             "holes": holes,
@@ -199,6 +221,7 @@ class Evaluator:
             "total_cells": cells,
             "total_weighted_cells": weighted_cells,
             "right_well": state.right_well(),
+            "burn": self._burn_value(lines, state),
         }
         score = 0
         for k in values.keys():
