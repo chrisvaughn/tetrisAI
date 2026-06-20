@@ -185,7 +185,10 @@ class Evaluator:
 
     # Stack height (tallest column, 0-20) at/above which clearing 1-3 lines is treated
     # as survival rather than a wasted well — no burn penalty applies in this zone.
-    _BURN_DANGER_HEIGHT = 14
+    # Lowered 14 -> 10 after hardware testing: at 14 the gate opened too late (only 6 rows
+    # from the top), so the strongly-burn-penalized champion would top out in I-piece
+    # droughts rather than survival-clear. 10 gives ~10 rows of headroom to recover.
+    _BURN_DANGER_HEIGHT = 10
 
     @staticmethod
     def _burn_value(lines: int, state: GameState) -> float:
