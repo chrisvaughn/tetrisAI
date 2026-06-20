@@ -63,6 +63,35 @@ Gaussian-jittered seed genomes; the rest of the population is random around them
 
 \* See the fitness caveat below — these numbers are **not** comparable across the pivots.
 
+## Training cost (games & generation time)
+
+*Living ledger — update the gens/games rows as runs advance.*
+
+**Games per generation = population × num_iterations = 100 × 100 = 10,000** — every genome is
+re-evaluated every generation (no elite caching), so games = gens × 10,000.
+
+| Stage | Save | Gens (started) | Games |
+|------:|------|---------------:|------:|
+| 1 | `save_lines_lookahead_fa` | 4 | 40,000 |
+| 2 | `save_lines_consistency` | 6 | 60,000 |
+| 3 | `save_score_tetris` | 5 | 50,000 |
+| 4 | `save_score_rightwell` | 15 | 150,000 |
+| 5 | `save_score_burn` | 23 | 230,000 |
+| 6 | `save_score_burn_gate10` | 3 (training) | 30,000 |
+| | **Lineage subtotal** | | **≈560,000** |
+
+All training in the repo — including non-lineage line-optimization runs (`save_lines_lookahead2`
+@ 325 gens = 3.25M, `save_lines`, `save_lines_lookahead`, etc.) — totals **≈8.4M games**.
+(Hardware/emulator games are ~a dozen — negligible against the in-sim millions.)
+
+**Per-generation wall time** (score + `--lookahead --beam-width 10`, measured 2026-06-18/20):
+
+- early gens (random-heavy population, games top out fast): **~1 h/gen**
+- converged gens (strong genomes survive to the ~230-line cap): **~3.3 h/gen** (burn run
+  gens 11–19 measured 3.0–3.6 h each)
+- so per-gen time *ramps within a run*; a full ~20-gen run averages **~2–2.5 h/gen** (~2 days)
+- historical lines runs: per-gen time was never recorded (only final save mtimes survive)
+
 ## Two strategy pivots
 
 1. **lines → consistency** (stage 1→2): stopped chasing the top-third ceiling and started
