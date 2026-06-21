@@ -36,9 +36,11 @@ save_score_burn.pkl
   │  hardware-tested: singles 63%→44% (burn worked), but ceiling fell 230→59
   │  (hoards itself into I-piece droughts) → motivated the danger-gate tweak
   ▼  --seed-file
-save_score_burn_gate10.pkl           ← in training as of 2026-06-20
-     burn danger-gate lowered 14→10 (commit 370165f) so it survival-clears earlier
-     in droughts; GA re-tunes the burn weight against the new gate · seeded from id=1833
+save_score_burn_gate10.pkl
+     burn danger-gate lowered 14→10 (commit 370165f) so it survival-clears earlier in
+     droughts; seeded from id=1833 · stopped gen 11 (2026-06-21) · best ≈ 683,075 · id=762
+     kept full burn discipline (burn −1.29, right_well +1.24); −8.4% vs seed in top-third
+     score, but expected to survive droughts better (pending hardware test)
 ```
 
 > A `--fitness score --consistency` branch off the burn champion was explored (2026-06-20)
@@ -56,7 +58,7 @@ save_score_burn_gate10.pkl           ← in training as of 2026-06-20
 | 3 | `save_score_tetris.pkl` | **score** | objective pivot: reward Tetrises | 0–5 | ≈586,191 | stage 2 (id 399) |
 | 4 | `save_score_rightwell.pkl` | score | **right-edge well** heuristic | 0–15 | ≈695,998 | stage 3 (id 387) |
 | 5 | `save_score_burn.pkl` | score | **burn** heuristic | 0–21 | ≈745,929 | stage 4 (id 835) |
-| 6 | `save_score_burn_gate10.pkl` | score | burn danger-gate 14→10 | (training) | — | stage 5 (id 1833) |
+| 6 | `save_score_burn_gate10.pkl` | score | burn danger-gate 14→10 | 0–10 | ≈683,075 (id 762) | stage 5 (id 1833) |
 
 All stages used `seeds_per_genome=5`, `seed_noise=0.3` (the parent is copied into 5
 Gaussian-jittered seed genomes; the rest of the population is random around them).
@@ -77,8 +79,8 @@ re-evaluated every generation (no elite caching), so games = gens × 10,000.
 | 3 | `save_score_tetris` | 5 | 50,000 |
 | 4 | `save_score_rightwell` | 15 | 150,000 |
 | 5 | `save_score_burn` | 23 | 230,000 |
-| 6 | `save_score_burn_gate10` | 3 (training) | 30,000 |
-| | **Lineage subtotal** | | **≈560,000** |
+| 6 | `save_score_burn_gate10` | 11 | 110,000 |
+| | **Lineage subtotal** | | **≈640,000** |
 
 All training in the repo — including non-lineage line-optimization runs (`save_lines_lookahead2`
 @ 325 gens = 3.25M, `save_lines`, `save_lines_lookahead`, etc.) — totals **≈8.4M games**.
@@ -90,6 +92,8 @@ All training in the repo — including non-lineage line-optimization runs (`save
 - converged gens (strong genomes survive to the ~230-line cap): **~3.3 h/gen** (burn run
   gens 11–19 measured 3.0–3.6 h each)
 - so per-gen time *ramps within a run*; a full ~20-gen run averages **~2–2.5 h/gen** (~2 days)
+- the gate-10 run (stage 6) ran **~3.7–4 h/gen** even mid-run — the lower danger-gate makes
+  the bot survive droughts, so games run longer (to the line cap) and evaluate slower
 - historical lines runs: per-gen time was never recorded (only final save mtimes survive)
 
 ## Two strategy pivots
