@@ -1,0 +1,181 @@
+"""The bitmask path must match the reference search and scoring exactly, floats included."""
+
+import random
+
+import numpy as np
+import pytest
+
+from bot.weighted_bot import fast_eval
+from bot.weighted_bot.defined_weights import by_mode
+from bot.weighted_bot.evaluate import Evaluator, Weights
+from bot.weighted_bot.search import find_all_placements, input_period
+from tetris import Board, GameState, Tetrominoes
+
+
+def spawned(piece):
+    piece = piece.clone()
+    piece.set_position(6, 1)
+    return piece
+
+
+def make_state(board, piece, next_piece=None, frames_per_cell=2):
+    state = GameState(piece_list=[])
+    state.board = Board(np.array(board, dtype=int))
+    state.current_piece = spawned(piece)
+    state.next_piece = spawned(next_piece) if next_piece else None
+    state.frames_per_cell = frames_per_cell
+    return state
+
+
+def random_board(rng):
+    """Uneven stack with holes and no full rows."""
+    height, density = rng.randint(0, 19), rng.choice([0.5, 0.8, 0.95])
+    board = np.zeros((20, 10), dtype=int)
+    for c in range(10):
+        for r in range(max(0, min(20, 20 - height + rng.randint(-2, 2))), 20):
+            board[r, c] = rng.random() < density
+    board[board.all(axis=1), rng.randrange(10)] = 0
+    return board
+
+
+def near_clear_board(rng):
+    """Low stack of rows that are full except for a shared one- or two-column gap."""
+    board = np.zeros((20, 10), dtype=int)
+    gap = rng.randrange(9)
+    width = rng.choice([1, 1, 2])
+    for r in range(20 - rng.randint(1, 10), 20):
+        board[r] = 1
+        board[r, gap : gap + width] = 0
+        if rng.random() < 0.3:
+            board[r, rng.randrange(10)] = 0
+    return board
+
+
+def random_weights(rng):
+    return Weights(**{name: rng.uniform(-1.5, 1.5) for name in Weights().__dict__})
+
+
+def evaluator(state, weights, lookahead=False, beam_width=None):
+    return Evaluator(state, weights, parallel=False, scoring="v2", lookahead=lookahead, beam_width=beam_width)
+
+
+def assert_same_move(ev):
+    expected, _, expected_count = ev._best_move_reference()
+    actual, _, actual_count = ev._best_move_fast()
+    for field in ("score", "rotations", "translation", "lines_completed", "soft_drop_rows", "input_sequence"):
+        assert getattr(actual, field) == getattr(expected, field), field
+    assert actual_count == expected_count
+    assert np.array_equal(actual.end_state.board.board, expected.end_state.board.board)
+    assert np.array_equal(actual.end_state.board.piece_board, expected.end_state.board.piece_board)
+    return actual
+
+
+@pytest.mark.parametrize("frames_per_cell", [1, 2, 3, 5])
+@pytest.mark.parametrize("ms_per_keypress", [17.0, 33.0, 44.0])
+def test_locks_match_reference_search(frames_per_cell, ms_per_keypress):
+    rng = random.Random(f"{frames_per_cell}-{ms_per_keypress}")
+    for piece in Tetrominoes:
+        for _ in range(4):
+            state = make_state(random_board(rng), piece, frames_per_cell=frames_per_cell)
+            state.ms_per_keypress = ms_per_keypress
+            p = state.current_piece
+            locks = fast_eval.find_locks(
+                fast_eval.from_array(state.board.board).rows,
+                fast_eval._piece_cells(p),
+                p.current_shape_idx,
+                *p.zero_based_corner_xy,
+                frames_per_cell,
+                input_period(ms_per_keypress),
+            )
+            # Same positions, button sequences and order.
+            assert [lock.to_path() for lock in locks] == find_all_placements(state)
+
+
+@pytest.mark.parametrize("make_board", [random_board, near_clear_board])
+def test_every_placement_scores_the_same(make_board):
+    rng = random.Random(1)
+    cleared = set()
+    for _ in range(60):
+        state = make_state(make_board(rng), rng.choice(Tetrominoes))
+        ev = evaluator(state, random_weights(rng))
+        expected = sorted((m.score, m.lines_completed) for m in ev.evaluate_all_moves())
+        ranked = fast_eval.rank_candidates(state, ev._weights, False, None, Evaluator._BURN_DANGER_HEIGHT)
+        assert sorted((c.score, c.lines) for c in ranked) == expected
+        cleared.update(lines for _, lines in expected)
+    if make_board is near_clear_board:
+        assert cleared == {0, 1, 2, 3, 4}  # the fixture really exercises every clear size
+
+
+@pytest.mark.parametrize("make_board", [random_board, near_clear_board])
+@pytest.mark.parametrize("beam_width", [None, 3, 10])
+def test_best_move_with_lookahead_matches_reference(make_board, beam_width):
+    rng = random.Random(2)
+    for _ in range(12):
+        state = make_state(
+            make_board(rng), rng.choice(Tetrominoes), rng.choice(Tetrominoes), frames_per_cell=rng.choice([1, 2, 3])
+        )
+        ev = evaluator(state, random_weights(rng), lookahead=True, beam_width=beam_width)
+        if ev.evaluate_all_moves():
+            assert_same_move(ev)
+
+
+def test_lookahead_without_next_piece_matches_reference():
+    rng = random.Random(3)
+    for piece in Tetrominoes:
+        assert_same_move(evaluator(make_state(near_clear_board(rng), piece), random_weights(rng), lookahead=True))
+
+
+@pytest.mark.parametrize("mode", sorted(by_mode))
+def test_consecutive_moves_match_reference(mode):
+    """Play on from each chosen board, so errors in the updated board would accumulate."""
+    rng = random.Random(4)
+    pieces = [rng.choice(Tetrominoes) for _ in range(41)]
+    state = make_state(np.zeros((20, 10)), pieces[0], pieces[1])
+    for piece, following in zip(pieces, pieces[1:]):
+        state = make_state(state.board.board, piece, following)
+        ev = evaluator(state, by_mode[mode], lookahead=True, beam_width=5)
+        state = assert_same_move(ev).end_state
+
+
+def test_result_board_equals_one_built_from_scratch():
+    """The incrementally updated columns and transitions must equal a fresh conversion."""
+    rng = random.Random(5)
+    for _ in range(60):
+        state = make_state(near_clear_board(rng), rng.choice(Tetrominoes))
+        for candidate in fast_eval.rank_candidates(state, Weights(), False, None, 10):
+            rows = [[row >> c & 1 for c in range(10)] for row in candidate.board.rows]
+            assert candidate.board == fast_eval.from_array(np.array(rows))
+
+
+def test_board_that_already_has_a_full_row():
+    """Vision can report a full row mid-clear; it is cleared by the next lock."""
+    board = np.zeros((20, 10), dtype=int)
+    board[17] = 1
+    board[18, :9] = 1
+    for piece in Tetrominoes:
+        assert_same_move(evaluator(make_state(board, piece, Tetrominoes[0]), by_mode["lines"], lookahead=True))
+
+
+def test_weights_pickled_before_a_field_existed():
+    weights = Weights(holes=-1.0, roughness=-0.5)
+    del weights.__dict__["burn"]
+    assert_same_move(evaluator(make_state(np.zeros((20, 10)), Tetrominoes[0]), weights))
+
+
+def test_memo_tables_stay_bounded(monkeypatch):
+    monkeypatch.setattr(fast_eval, "_CACHE_LIMIT", 50)
+    monkeypatch.setattr(fast_eval, "_column_cache", {})
+    monkeypatch.setattr(fast_eval, "_flood_cache", {})
+    rng = random.Random(6)
+    for _ in range(10):
+        assert_same_move(evaluator(make_state(random_board(rng), rng.choice(Tetrominoes)), random_weights(rng)))
+    assert len(fast_eval._column_cache) <= 50
+    assert len(fast_eval._flood_cache) <= 50
+
+
+def test_best_move_uses_reference_path_for_debug_and_v1(monkeypatch, capsys):
+    state = make_state(np.zeros((20, 10)), Tetrominoes[0])
+    monkeypatch.setattr(Evaluator, "_best_move_fast", lambda self: pytest.fail("fast path used"))
+    move, _, _ = evaluator(state, by_mode["lines"]).best_move(debug=True)
+    assert "holes" in move.score_parameters["values"]
+    Evaluator(state, by_mode["lines"], parallel=False, scoring="v1").best_move()
