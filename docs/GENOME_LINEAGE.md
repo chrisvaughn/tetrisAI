@@ -205,6 +205,12 @@ The 142 → 586k jump is a **change of units**, not a 4000× gain. Only compare 
 fitness method: the meaningful score lifts are 586k → 696k (**+18.7%**, right-edge well) and
 696k → 746k (**+7.2%**, burn).
 
+### Piece generator change (2026-12-31)
+
+All stages above were trained on piece sequences where each piece could be followed by only
+4 of the 7 (see `docs/NES_TETRIS_AUDIT.md`). Runs started after the fix use realistic NES
+sequences, so their fitness is not comparable with these numbers either.
+
 ## Reproducing this map
 
 Seed relationships are stored in each save's `command_args`; regenerate the chain with:

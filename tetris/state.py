@@ -6,7 +6,8 @@ import numpy as np
 
 from .board import Board
 from .constants import MS_PER_KEYPRESS_FCEUX
-from .pieces import PIECE_TYPE_IDS, Piece, Tetrominoes
+from .nes_rng import PieceRng
+from .pieces import PIECE_TYPE_IDS, Piece
 
 
 class InvalidMove(Exception):
@@ -17,15 +18,6 @@ class InvalidMove(Exception):
         return f"Invalid move: {self.piece}"
 
 
-def nes_prng(value: int):
-    # 16-bit right-shift LFSR, feedback taps at bits 1 and 9.
-    # To seed from NES RAM: value = ($0017 << 8) | $0018  (NOT $0018 << 8 | $0017).
-    bit1 = (value >> 1) & 1
-    bit9 = (value >> 9) & 1
-    lmb = bit1 ^ bit9
-    return (lmb << 15) | (value >> 1)
-
-
 class GameState:
     def __init__(self, seed: int = 0, piece_list=None):
         self.board: Union[Board, None] = None
@@ -33,7 +25,7 @@ class GameState:
         self.next_piece: Union[Piece, None] = None
         self._last_piece_y: int = 0
         self._completed_lines: int = 0
-        self._last_rn: int = seed
+        self._piece_rng = PieceRng.from_seed(seed)
         self._first_piece: bool = True
         self.piece_list = deque(piece_list) if piece_list is not None else None
         self.frames_per_cell: int = 0  # 0 = no fall simulation; set by Game or caller
@@ -44,11 +36,8 @@ class GameState:
         if self.piece_list:
             return self.piece_list.popleft()
 
-        value = nes_prng(self._last_rn)
-        self._last_rn = value
-        p = Tetrominoes[value % len(Tetrominoes)].clone()
-        p.set_position(6, 1)
-        return p
+        piece, self._piece_rng = self._piece_rng.next()
+        return piece
 
     def display(self):
         # Lazy import: visualization.board_renderer imports tetris.state, so importing
@@ -76,7 +65,7 @@ class GameState:
         new_state.next_piece = self.next_piece  # not mutated during move evaluation
         new_state._last_piece_y = self._last_piece_y
         new_state._completed_lines = self._completed_lines
-        new_state._last_rn = self._last_rn
+        new_state._piece_rng = self._piece_rng
         new_state._first_piece = self._first_piece
         new_state.piece_list = self.piece_list  # not mutated during move evaluation
         new_state.frames_per_cell = self.frames_per_cell

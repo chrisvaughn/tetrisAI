@@ -8,26 +8,9 @@ import numpy as np
 
 from bot import GA, RandomBot, WeightedBot, Weights
 from bot.weighted_bot.defined_weights import by_mode as defined_weights_by_mode
-from tetris import Board, Game, GameState, Piece, Tetrominoes, frames_per_cell_by_level
+from tetris import Board, Game, GameState, Piece, frames_per_cell_by_level
 from tetris.game import score_by_number_of_lines_cleared
-
-
-def nes_prng(value: int):
-    bit1 = (value >> 1) & 1
-    bit9 = (value >> 9) & 1
-    lmb = bit1 ^ bit9
-    return (lmb << 15) | (value >> 1)
-
-
-def generate_piece_lists(num_pieces: int, seed: int = 0) -> list[Piece]:
-    pieces = []
-    for i in range(num_pieces):
-        value = nes_prng(seed)
-        seed = value
-        p = Tetrominoes[value % len(Tetrominoes)].clone()
-        p.set_position(6, 1)
-        pieces.append(p)
-    return pieces
+from tetris.nes_rng import generate_piece_list
 
 
 class GenomeFitness:
@@ -109,7 +92,7 @@ def main(args):
             print(f"Using {len(piece_lists)} piece lists from save file")
     if not piece_lists:
         for i in range(args.num_iterations):
-            piece_lists.append(generate_piece_lists(1000, randint(0, 10000000)))
+            piece_lists.append(generate_piece_list(1000, randint(0, 10000000)))
 
     max_lines = args.max_lines or None
 

@@ -21,11 +21,14 @@ real discrepancies are the top-out/spawn-collision check and soft drop scoring (
 
 ### 1. **PRNG (Piece Generation)** ✅
 
-- **Location:** `tetris/state.py:19-23`
-- **Implementation:** Uses authentic NES PRNG algorithm
-- **Formula:** `(bit1 XOR bit9) << 15 | value >> 1`
-- **Status:** CORRECT - Matches NES Tetris exactly
-- **Note:** Piece selection is `value % 7` which is correct
+- **Location:** `tetris/nes_rng.py`
+- **LFSR:** `(bit1 XOR bit9) << 15 | value >> 1`, stepped once per **frame** (not per piece)
+- **Piece selection:** `(high byte + piece counter) & 7`; on 7 or a repeat, step once more and
+  redraw. Repeats happen about 4% of the time.
+- **Status:** CORRECT - reproduces every piece in `fceux/tetris_log.jsonl`, rerolls included
+- **History:** before 2026-12-31 the LFSR was stepped once per *piece* and mapped with
+  `value % 7`, so each piece could be followed by only 4 of the 7 pieces. Save files store
+  their piece lists, so runs started before then keep the old sequences when resumed.
 
 ### 2. **Board Dimensions** ✅
 
