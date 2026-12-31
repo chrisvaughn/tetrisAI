@@ -11,6 +11,16 @@ from bot.weighted_bot.evaluate import Evaluator, Weights
 from bot.weighted_bot.search import find_all_placements, input_period
 from tetris import Board, GameState, Tetrominoes
 
+needs_rust = pytest.mark.skipif(fast_eval._native is None, reason="Rust module not installed (uv sync --extra fast)")
+
+
+@pytest.fixture(params=["python", pytest.param("rust", marks=needs_rust)])
+def engine(request, monkeypatch):
+    """Run the test against each implementation of best_move."""
+    if request.param == "python":
+        monkeypatch.setattr(fast_eval, "_native", None)
+    return request.param
+
 
 def spawned(piece):
     piece = piece.clone()
@@ -108,7 +118,7 @@ def test_every_placement_scores_the_same(make_board):
 
 @pytest.mark.parametrize("make_board", [random_board, near_clear_board])
 @pytest.mark.parametrize("beam_width", [None, 3, 10])
-def test_best_move_with_lookahead_matches_reference(make_board, beam_width):
+def test_best_move_with_lookahead_matches_reference(engine, make_board, beam_width):
     rng = random.Random(2)
     for _ in range(12):
         state = make_state(
@@ -119,14 +129,14 @@ def test_best_move_with_lookahead_matches_reference(make_board, beam_width):
             assert_same_move(ev)
 
 
-def test_lookahead_without_next_piece_matches_reference():
+def test_lookahead_without_next_piece_matches_reference(engine):
     rng = random.Random(3)
     for piece in Tetrominoes:
         assert_same_move(evaluator(make_state(near_clear_board(rng), piece), random_weights(rng), lookahead=True))
 
 
 @pytest.mark.parametrize("mode", sorted(by_mode))
-def test_consecutive_moves_match_reference(mode):
+def test_consecutive_moves_match_reference(engine, mode):
     """Play on from each chosen board, so errors in the updated board would accumulate."""
     rng = random.Random(4)
     pieces = [rng.choice(Tetrominoes) for _ in range(41)]
@@ -147,7 +157,7 @@ def test_result_board_equals_one_built_from_scratch():
             assert candidate.board == fast_eval.from_array(np.array(rows))
 
 
-def test_board_that_already_has_a_full_row():
+def test_board_that_already_has_a_full_row(engine):
     """Vision can report a full row mid-clear; it is cleared by the next lock."""
     board = np.zeros((20, 10), dtype=int)
     board[17] = 1
@@ -156,13 +166,14 @@ def test_board_that_already_has_a_full_row():
         assert_same_move(evaluator(make_state(board, piece, Tetrominoes[0]), by_mode["lines"], lookahead=True))
 
 
-def test_weights_pickled_before_a_field_existed():
+def test_weights_pickled_before_a_field_existed(engine):
     weights = Weights(holes=-1.0, roughness=-0.5)
     del weights.__dict__["burn"]
     assert_same_move(evaluator(make_state(np.zeros((20, 10)), Tetrominoes[0]), weights))
 
 
 def test_memo_tables_stay_bounded(monkeypatch):
+    monkeypatch.setattr(fast_eval, "_native", None)
     monkeypatch.setattr(fast_eval, "_CACHE_LIMIT", 50)
     monkeypatch.setattr(fast_eval, "_column_cache", {})
     monkeypatch.setattr(fast_eval, "_flood_cache", {})
@@ -179,3 +190,32 @@ def test_best_move_uses_reference_path_for_debug_and_v1(monkeypatch, capsys):
     move, _, _ = evaluator(state, by_mode["lines"]).best_move(debug=True)
     assert "holes" in move.score_parameters["values"]
     Evaluator(state, by_mode["lines"], parallel=False, scoring="v1").best_move()
+
+
+@needs_rust
+@pytest.mark.parametrize("make_board", [random_board, near_clear_board])
+@pytest.mark.parametrize("lookahead", [False, True])
+def test_rust_ranks_every_move_like_python(make_board, lookahead):
+    """Whole ranking, not just the winner: scores, order, positions and button sequences."""
+    rng = random.Random(7)
+    for _ in range(60):
+        state = make_state(
+            make_board(rng),
+            rng.choice(Tetrominoes),
+            rng.choice([None, *Tetrominoes]),
+            frames_per_cell=rng.choice([1, 2, 3, 5, 48]),
+        )
+        state.ms_per_keypress = rng.choice([17.0, 33.0, 44.0, 80.0])
+        args = (state, random_weights(rng), lookahead, rng.choice([None, 3, 10]), rng.choice([10, 14]))
+        expected = fast_eval.rank_candidates(*args)
+        actual, considered = fast_eval._native_rank(*args)
+        assert actual == [(c.score, c.lines, c.lock.to_path()) for c in expected]
+        assert considered == len(expected)
+
+
+@needs_rust
+def test_rust_rejects_bad_input_instead_of_crashing():
+    state = make_state(np.zeros((20, 10)), Tetrominoes[0])
+    state.current_piece._x = 60
+    with pytest.raises(ValueError):
+        fast_eval.best_move(state, Weights(), False, None, 10)

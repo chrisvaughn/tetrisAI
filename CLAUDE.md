@@ -23,7 +23,13 @@ uv sync --extra macOS
 
 # For Linux training environment (no emulator)
 uv sync
+
+# Add the Rust move evaluation (~50x faster training; needs a Rust toolchain)
+uv sync --extra fast
 ```
+
+`train.py` prints `Move evaluation: Rust` or `Python` at startup. A plain `uv sync` removes the
+Rust module again, so always repeat `--extra fast`.
 
 ## Running the Code
 
@@ -181,6 +187,8 @@ All bots inherit from `BaseBot` and implement:
    - `fast_eval.py`: bitmask search + v2 scoring used by `Evaluator.best_move()`. The original
      path (`search.py` + `scoring_v2()`) is the reference it is tested against, and still
      handles `--debug` and `--scoring v1`
+   - `rust/src/lib.rs`: port of `fast_eval.py`, used automatically when installed. After editing
+     it, rerun `uv sync --extra fast` and run `cargo fmt && cargo clippy` in `rust/`
 
 2. **RandomBot** (`bot/random_bot/`):
    - Random move selection for baseline comparison
@@ -314,8 +322,9 @@ For WeightedBot, edit `bot/weighted_bot/evaluate.py`:
 - Add new heuristic function
 - Add corresponding weight to `Weights` dataclass
 - Update `scoring_v2()` to incorporate new heuristic
-- Mirror it in `fast_eval.py` (`_WEIGHT_ORDER` and `place_and_score()`), the bitmask version
-  that training and playback actually use; `test_fast_eval.py` fails if the two differ
+- Mirror it in `fast_eval.py` (`_WEIGHT_ORDER` and `place_and_score()`) and in
+  `rust/src/lib.rs`, the versions that training and playback actually use;
+  `test_fast_eval.py` fails if any of them differ
 - Retrain with GA to find optimal weight
 
 ### Training for Specific Metrics
