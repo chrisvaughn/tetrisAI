@@ -13,7 +13,6 @@ dependencies = [
 macOS = [
     "pyobjc-framework-Quartz>=10",
     "mss>=9",
-    "applescript>=2021",
 ]
 
 [dependency-groups]

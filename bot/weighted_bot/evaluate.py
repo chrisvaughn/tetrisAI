@@ -1,10 +1,11 @@
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Tuple, Union
 
 from tetris import MS_PER_FRAME, GameState, InvalidMove
 
 from .evaluation_pool import get_pool
+from .search import PlacementPath, apply_placement, find_all_placements
 
 
 @dataclass
@@ -22,6 +23,8 @@ class Weights:
     total_cells: float = 0
     total_weighted_cells: float = 0
     row_transitions: float = 0
+    right_well: float = 0
+    burn: float = 0
     move_cost: float = 0
 
 
@@ -35,6 +38,7 @@ class Move:
     lines_completed: int
     end_state: GameState
     soft_drop_rows: int = 0
+    input_sequence: Tuple[str, ...] = field(default_factory=tuple)
 
     def to_sequence(self) -> List[Tuple[str]]:
         rotations = []
@@ -55,6 +59,10 @@ class Move:
         if not seq:
             seq.append(("noop",))
         return seq
+
+    def to_frame_sequence(self) -> List[Tuple[str]]:
+        """One entry per frame (including "noop" waits), from the placement search."""
+        return [(a,) for a in self.input_sequence]
 
 
 def execute_move(state: GameState, rot: int, trans: int) -> int:
@@ -127,32 +135,30 @@ class Evaluator:
     def update_weights(self, weights: Weights):
         self._weights = weights
 
-    def execute_and_score(self, p: Tuple[int, int, int]) -> List[Move]:
-        rot, left_trans, right_trans = p
-        moves = []
-        for trans in range(-left_trans, right_trans + 1):
-            state = self._initial_state.clone()
-            try:
-                soft_drop_rows = execute_move(state, rot, trans)
-            except InvalidMove:
-                continue
+    def execute_and_score(self, placement: PlacementPath) -> Move:
+        state = self._initial_state.clone()
+        apply_placement(state, placement)
 
-            score, parameters = self.scoring_func(state)
-            keypresses = (1 if rot == 3 else rot) + abs(trans)
-            score += self._weights.move_cost * keypresses
-            parameters["values"]["move_cost"] = keypresses
-            move = Move(
-                rot,
-                trans,
-                score,
-                parameters,
-                None,
-                parameters["values"]["lines"],
-                state,
-                soft_drop_rows,
-            )
-            moves.append(move)
-        return moves
+        score, parameters = self.scoring_func(state)
+        score += self._weights.move_cost * placement.total_inputs
+        parameters["values"]["move_cost"] = placement.total_inputs
+
+        piece = self._initial_state.current_piece
+        start_x, _ = piece.zero_based_corner_xy
+        net_rot = (placement.rot - piece.current_shape_idx) % len(piece.shapes)
+        net_trans = placement.x - start_x
+
+        return Move(
+            net_rot,
+            net_trans,
+            score,
+            parameters,
+            None,
+            parameters["values"]["lines"],
+            state,
+            placement.soft_drop_rows,
+            placement.inputs,
+        )
 
     def scoring_v1(self, state: GameState) -> Tuple[float, dict]:
         holes, depth_weighted = state.count_holes()
@@ -177,11 +183,35 @@ class Evaluator:
             score -= 1000 * spawn_blocked
         return score, {"values": values, "weights": self._weights}
 
+    # Stack height (tallest column, 0-20) at/above which clearing 1-3 lines is treated
+    # as survival rather than a wasted well — no burn penalty applies in this zone.
+    # Lowered 14 -> 10 after hardware testing: at 14 the gate opened too late (only 6 rows
+    # from the top), so the strongly-burn-penalized champion would top out in I-piece
+    # droughts rather than survival-clear. 10 gives ~10 rows of headroom to recover.
+    _BURN_DANGER_HEIGHT = 10
+
+    @staticmethod
+    def _burn_value(lines: int, state: GameState) -> float:
+        """Magnitude of a "burn": clearing 1-3 lines instead of saving the well for a
+        Tetris. 0 for no clear and for a Tetris (4 lines). For a 1-3 line clear it is
+        the number of lines burned, scaled DOWN as the post-clear stack nears the danger
+        zone (clearing to survive a tall board must not be punished). Pair with a negative
+        weight so the bot only opens its well for a Tetris while it still has room.
+        """
+        if lines <= 0 or lines >= 4:
+            return 0.0
+        height = state.absolute_height()
+        if height >= Evaluator._BURN_DANGER_HEIGHT:
+            return 0.0
+        safety = (Evaluator._BURN_DANGER_HEIGHT - height) / Evaluator._BURN_DANGER_HEIGHT
+        return lines * safety
+
     def scoring_v2(self, state: GameState) -> Tuple[float, dict]:
         holes, depth_weighted = state.count_holes()
         cells, weighted_cells = state.count_cells()
+        lines = state.check_full_lines()
         values = {
-            "lines": state.check_full_lines(),
+            "lines": lines,
             "well_cells": state.well_cells(),
             "deep_well_count": state.deep_well_count(),
             "holes": holes,
@@ -193,10 +223,13 @@ class Evaluator:
             "absolute_height": state.absolute_height(),
             "total_cells": cells,
             "total_weighted_cells": weighted_cells,
+            "right_well": state.right_well(),
+            "burn": self._burn_value(lines, state),
         }
         score = 0
         for k in values.keys():
-            score += getattr(self._weights, k) * values[k]
+            # getattr default keeps older saved genomes (pickled before a weight existed) working.
+            score += getattr(self._weights, k, 0.0) * values[k]
         unreachable = state.unreachable_cells()
         if unreachable > 0:
             score -= 1000 * unreachable
@@ -206,26 +239,11 @@ class Evaluator:
         return score, {"values": values, "weights": self._weights}
 
     def evaluate_all_moves(self) -> List[Move]:
-        possible_moves: List[Move] = []
-        meaningful_rotations = len(self._initial_state.current_piece.shapes)
-        options = []
-        piece = self._initial_state.current_piece.clone()
-        for rot in range(meaningful_rotations):
-            if rot > 0:
-                piece.rot_cw()
-            left, r = piece.possible_translations()
-            options.append((rot, left, r))
+        placements = find_all_placements(self._initial_state)
 
         if self.parallel:
-            imoves = get_pool().imap_unordered(self.execute_and_score, options)
-            for m in imoves:
-                possible_moves.extend(m)
-        else:
-            for option in options:
-                moves = self.execute_and_score(option)
-                possible_moves.extend(moves)
-
-        return possible_moves
+            return list(get_pool().imap_unordered(self.execute_and_score, placements))
+        return [self.execute_and_score(p) for p in placements]
 
     def _best_lookahead_score(self, move: Move) -> float:
         """Evaluate all placements of the next piece from move.end_state and return the best score."""
@@ -241,22 +259,13 @@ class Evaluator:
         state.current_piece = next_p
         state.next_piece = None
         best = float("-inf")
-        piece = state.current_piece.clone()
-        for rot in range(len(piece.shapes)):
-            p = piece.clone()
-            if rot > 0:
-                p.rot_cw(rot)
-            left, right = p.possible_translations()
-            for trans in range(-left, right + 1):
-                s = state.clone()
-                try:
-                    execute_move(s, rot, trans)
-                except InvalidMove:
-                    continue
-                score2, _ = self.scoring_func(s)
-                score2 += self._weights.move_cost * ((1 if rot == 3 else rot) + abs(trans))
-                if score2 > best:
-                    best = score2
+        for placement in find_all_placements(state):
+            s = state.clone()
+            apply_placement(s, placement)
+            score2, _ = self.scoring_func(s)
+            score2 += self._weights.move_cost * placement.total_inputs
+            if score2 > best:
+                best = score2
         return best if best > float("-inf") else move.score
 
     def best_move(self, debug=False) -> Tuple[Move, float, int]:

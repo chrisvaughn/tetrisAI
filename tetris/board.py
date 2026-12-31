@@ -113,6 +113,21 @@ class Board:
                 total += depth
         return total
 
+    def right_well_ready(self) -> int:
+        """Tetris-readiness of a well on the RIGHT edge (column 9): the number of rows
+        (0-4) that are filled across ALL of columns 0-8 but empty in column 9 — i.e. how
+        many lines a vertical I dropped against the right wall would clear right now.
+
+        0 when column 9 isn't the deepest point (interior/left wells get no reward), and
+        it climbs toward 4 as the other nine columns build up while the right column stays
+        open. A positive weight makes the bot keep its Tetris well on the right edge, where
+        the vertical I-piece tucks cleanly against the wall.
+        """
+        p = self._get_peaks_list()
+        others_top = max(p[:9])  # topmost row filled across all of columns 0-8
+        depth = p[9] - others_top  # rows column 9 is open below that
+        return max(0, min(4, depth))
+
     def count_cells(self) -> (int, int):
         peaks = self._get_peaks()
         below_peak = _ROWS_COL > peaks

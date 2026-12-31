@@ -26,53 +26,12 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from emulator.nes_orientation import NES_TYPE_TO_PYTHON, ORIENT_OFFSETS, ORIENT_TO_NES_TYPE
 from tetris.board import Board
 from tetris.pieces import Tetrominoes
 
-# ── Meatfighter orientation offset table ($8A9C) ───────────────────────────
-# Key: NES orientation ID (0-18)
-# Value: list of (dx, dy) cell offsets from the piece pivot stored in $0060/$0061
-ORIENT_OFFSETS: dict[int, list[tuple[int, int]]] = {
-    0: [(-1, 0), (0, 0), (1, 0), (0, -1)],  # T up
-    1: [(0, -1), (0, 0), (1, 0), (0, 1)],  # T right
-    2: [(-1, 0), (0, 0), (1, 0), (0, 1)],  # T down  (spawn)
-    3: [(0, -1), (-1, 0), (0, 0), (0, 1)],  # T left
-    4: [(0, -1), (0, 0), (-1, 1), (0, 1)],  # J left
-    5: [(-1, -1), (-1, 0), (0, 0), (1, 0)],  # J up
-    6: [(0, -1), (1, -1), (0, 0), (0, 1)],  # J right
-    7: [(-1, 0), (0, 0), (1, 0), (1, 1)],  # J down  (spawn)
-    8: [(-1, 0), (0, 0), (0, 1), (1, 1)],  # Z horizontal (spawn)
-    9: [(1, -1), (0, 0), (1, 0), (0, 1)],  # Z vertical
-    10: [(-1, 0), (0, 0), (-1, 1), (0, 1)],  # O        (spawn, only orientation)
-    11: [(0, 0), (1, 0), (-1, 1), (0, 1)],  # S horizontal (spawn)
-    12: [(0, -1), (0, 0), (1, 0), (1, 1)],  # S vertical
-    13: [(0, -1), (0, 0), (0, 1), (1, 1)],  # L right
-    14: [(-1, 0), (0, 0), (1, 0), (-1, 1)],  # L down  (spawn)
-    15: [(-1, -1), (0, -1), (0, 0), (0, 1)],  # L left
-    16: [(1, -1), (-1, 0), (0, 0), (1, 0)],  # L up
-    17: [(0, -2), (0, -1), (0, 0), (0, 1)],  # I vertical
-    18: [(-2, 0), (-1, 0), (0, 0), (1, 0)],  # I horizontal (spawn)
-    # 19 (0x13) = "second vertical" I-piece state (same offsets as ID 17).
-    # NES uses this sentinel ID after rotating I through horizontal→vertical→horizontal.
-    # Board capture is unreliable for this ID: $00BF sometimes fires before the
-    # line-clear row-shift animation completes, leaving $0400 in a mid-clear state.
-    19: [(0, -2), (0, -1), (0, 0), (0, 1)],  # I vertical (alt, same as 17)
-}
-
-# NES orientation ID → NES piece type (0-6)
-ORIENT_TO_NES_TYPE = {
-    **{k: 0 for k in range(0, 4)},  # T
-    **{k: 1 for k in range(4, 8)},  # J
-    **{k: 2 for k in range(8, 10)},  # Z
-    10: 3,  # O
-    **{k: 4 for k in range(11, 13)},  # S
-    **{k: 5 for k in range(13, 17)},  # L
-    **{k: 6 for k in range(17, 19)},  # I
-}
-
-# NES piece type → Python Tetrominoes index
-NES_TYPE_TO_PYTHON = {0: 5, 1: 2, 2: 6, 3: 3, 4: 4, 5: 1, 6: 0}
-# T→t  J→j  Z→z  O→o  S→s  L→l  I→i
+# Orientation tables (ORIENT_OFFSETS / ORIENT_TO_NES_TYPE / NES_TYPE_TO_PYTHON) now live in
+# emulator/nes_orientation.py so the live targeting code and this tool share one source of truth.
 
 PIECE_NAMES = {v: Tetrominoes[v].name for v in range(len(Tetrominoes))}
 

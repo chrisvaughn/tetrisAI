@@ -8,7 +8,7 @@ from typing import Callable, List
 from progressbar import ETA, Bar, Percentage, ProgressBar
 
 from .evaluate import Weights
-from .evaluation_pool import _evaluate_genome, _genome_worker_init
+from .evaluation_pool import _evaluate_indexed_genome, _genome_worker_init
 
 
 @dataclass
@@ -28,6 +28,16 @@ class SaveState:
     generation_stats: list = None
     restart_generations: list = None
     last_restart_gen: int = 0
+
+
+def _atomic_pickle(obj, path: str):
+    """Write via a temp file so an interruption never leaves a truncated save."""
+    tmp = f"{path}.tmp"
+    with open(tmp, "wb") as f:
+        pickle.dump(obj, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
 
 
 class GA:
@@ -90,23 +100,56 @@ class GA:
 
         return genomes
 
-    def select_best(self, genomes: List[Genome], progress=True):
+    @property
+    def _partial_file(self) -> str:
+        return f"{self.save_file}.partial"
+
+    def _load_partial(self, gen: int, genomes: List[Genome]) -> dict:
+        """Fitness by genome index from an interrupted evaluation of this exact generation, else {}."""
+        try:
+            # Written by this same process — trusted local data only.
+            with open(self._partial_file, "rb") as f:
+                partial = pickle.load(f)
+        except FileNotFoundError:
+            return {}
+        except Exception as e:
+            print(f"Ignoring unreadable {self._partial_file}: {e}")
+            return {}
+        if (
+            partial["generation"] != gen
+            or partial["command_args"] != self.command_args
+            or partial["weights"] != [g.weights for g in genomes]
+        ):
+            return {}
+        return partial["fitness"]
+
+    def select_best(self, genomes: List[Genome], gen: int, progress=True):
+        # Each finished genome is checkpointed, so an interruption only loses the ones in flight.
+        weights = [g.weights for g in genomes]
+        done = self._load_partial(gen, genomes)
+        if done:
+            print(f"Resuming generation {gen}: {len(done)}/{len(genomes)} genomes already evaluated")
+        todo = [(i, w) for i, w in enumerate(weights) if i not in done]
+
         pbar = None
         if progress:
             pbar = ProgressBar(widgets=[Percentage(), Bar(), ETA()], maxval=len(genomes)).start()
+            pbar.update(len(done))
 
         if self._pool is not None:
-            for i, (genome, fitness) in enumerate(
-                zip(genomes, self._pool.imap(_evaluate_genome, [g.weights for g in genomes]))
-            ):
-                genome.fitness = fitness
-                if pbar:
-                    pbar.update(i + 1)
+            results = self._pool.imap_unordered(_evaluate_indexed_genome, todo)
         else:
-            for i, genome in enumerate(genomes):
-                genome.fitness = self.fitness(genome.weights)
-                if pbar:
-                    pbar.update(i + 1)
+            results = ((i, self.fitness(w)) for i, w in todo)
+        for i, fitness in results:
+            done[i] = fitness
+            _atomic_pickle(
+                {"generation": gen, "command_args": self.command_args, "weights": weights, "fitness": done},
+                self._partial_file,
+            )
+            if pbar:
+                pbar.update(len(done))
+        for i, genome in enumerate(genomes):
+            genome.fitness = done[i]
 
         if pbar:
             pbar.finish()
@@ -187,20 +230,19 @@ class GA:
             genomes = self.create_initial()
             current = 1
             # Write initial snapshot before evaluation so visualizer has something to show.
-            with open(self.save_file, "wb") as f:
-                pickle.dump(
-                    SaveState(
-                        self.best_per_generation,
-                        genomes,
-                        current,
-                        self.command_args,
-                        self.piece_lists,
-                        self.generation_stats,
-                        self.restart_generations,
-                        self._last_restart_gen,
-                    ),
-                    f,
-                )
+            _atomic_pickle(
+                SaveState(
+                    self.best_per_generation,
+                    genomes,
+                    current,
+                    self.command_args,
+                    self.piece_lists,
+                    self.generation_stats,
+                    self.restart_generations,
+                    self._last_restart_gen,
+                ),
+                self.save_file,
+            )
 
         if self.genome_workers > 1:
             try:
@@ -217,7 +259,7 @@ class GA:
         try:
             for gen in range(current, self.generations + 1):
                 print(f"Generation: {gen}")
-                best = self.select_best(genomes)
+                best = self.select_best(genomes, gen)
                 fitnesses = [g.fitness for g in genomes]
                 mean = sum(fitnesses) / len(fitnesses)
                 std = (sum((f - mean) ** 2 for f in fitnesses) / len(fitnesses)) ** 0.5
@@ -236,24 +278,23 @@ class GA:
                     genomes = self._restart_from_best(best)
                 else:
                     genomes = self.combine_and_mutate(best)
-                with open(self.save_file, "wb") as f:
-                    pickle.dump(
-                        SaveState(
-                            self.best_per_generation,
-                            genomes,
-                            gen + 1,
-                            self.command_args,
-                            self.piece_lists,
-                            self.generation_stats,
-                            self.restart_generations,
-                            self._last_restart_gen,
-                        ),
-                        f,
-                    )
+                _atomic_pickle(
+                    SaveState(
+                        self.best_per_generation,
+                        genomes,
+                        gen + 1,
+                        self.command_args,
+                        self.piece_lists,
+                        self.generation_stats,
+                        self.restart_generations,
+                        self._last_restart_gen,
+                    ),
+                    self.save_file,
+                )
         finally:
             if self._pool is not None:
                 self._pool.terminate()
                 self._pool.join()
                 self._pool = None
 
-        return self.select_best(genomes)[0]
+        return self.select_best(genomes, self.generations + 1)[0]

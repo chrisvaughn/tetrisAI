@@ -36,16 +36,21 @@ uv run python run.py --bot-model WeightedBotLines
 uv run python run.py --bot-model Random --seed 12345 --stats
 ```
 
-**With emulator (plays actual NES Tetris):**
+**With emulator (plays actual NES Tetris via FCEUX):**
+
+The only emulator backend is FCEUX, driven by a file-based IPC bridge (`fceux_bridge.lua`).
+Playback is **closed-loop**: Python plans a placement and sends a steering *target*
+(`send_target` → `steer:<orient>:<py>=<px>,...`); the bridge reads the live piece state
+from NES RAM each frame and steers the real piece to it (rotate, then track the per-row
+column, tucking under overhangs). This reacts like a human and is robust to vision/IPC
+latency. The target is computed by `emulator/nes_targeting.py` from the chosen move; an
+older open-loop `send_frame_sequence` (frame_seq) remains in the bridge but is unused.
 
 ```bash
 uv run python run.py --emulator --bot-model WeightedBotLines --stats
 
-# Use the FCEUX backend instead of Nestopia (file-based IPC bridge via fceux_bridge.lua)
-uv run python run.py --emulator --emulator-type fceux --bot-model WeightedBotLines --stats
-
 # Skip automated menu navigation; start the game yourself, then press Enter
-uv run python run.py --emulator --emulator-type fceux --manual-start
+uv run python run.py --emulator --manual-start
 ```
 
 **Using saved weights from training:**
@@ -57,7 +62,8 @@ uv run python run.py --bot-model WeightedBotScore --save-file saves/save_score.p
 **Common flags:**
 
 - `--stats`: Print move statistics during gameplay
-- `--drop`: Enable soft drop (pieces fall faster)
+- `--speed <float>`: In-memory playback speed multiplier (1.0 = real NES frame rate, 0 = uncapped)
+- `--drop`: Enable soft drop (emulator only)
 - `--seed <int>`: Set RNG seed for reproducibility
 - `--level <int>`: Starting level (default: 19)
 - `--debug`: Enable detailed debug logging
@@ -154,13 +160,15 @@ All bots inherit from `BaseBot` and implement:
 
 **BotMove Structure:**
 
-- `rotations` (0-3): Number of clockwise rotations
-- `translation` (int): Horizontal movement (negative=left, positive=right)
+- `rotations` (0-3): Net clockwise rotations (for the legacy `to_sequence()` and tie-breaks)
+- `translation` (int): Net horizontal movement (negative=left, positive=right)
 - `score`: Evaluation score
-
 - `end_state`: Expected game state after move
 - `lines_completed`: Lines cleared by this move
-- `to_sequence()`: Converts to list of action tuples
+- `input_sequence`: Per-frame action plan from the placement search (one action per NES frame)
+- `to_frame_sequence()`: Per-frame action tuples (incl. `noop` waits) — used by playback
+- `to_sequence()`: Legacy net rotate-then-slide action list (no timing); retained but not
+  used by playback anymore
 
 **Bot Implementations:**
 
@@ -211,8 +219,9 @@ uv run python visualize.py ./recordings --evolution --max-gen 50
 - Computer vision for real emulator integration
 - Detects board state, current piece, and next piece from screen captures
 - Works with 256x240 NES resolution
-- Emulator control via `emulator/` package (macOS-specific); supports two backends
-  selected via `--emulator-type`: Nestopia (`NESTOPIA_OFFSETS`) and FCEUX (`FCEUX_OFFSETS`)
+- Emulator control via `emulator/` package (macOS-specific); the FCEUX backend
+  (`FCEUX_OFFSETS`) is the only supported emulator. (`NESTOPIA_OFFSETS` remains in
+  `vision/detect.py` only for the `vision_debug.py` tool.)
 
 **Debugging tools:**
 
@@ -226,21 +235,25 @@ uv run python visualize.py ./recordings --evolution --max-gen 50
 
 ### Move Execution Pattern
 
-The standard pattern for executing bot moves:
+Playback is frame-accurate. The bot returns a per-frame action plan and a shared
+frame-stepper (`tetris/frame_player.py::step_piece`) applies it one NES frame at a time,
+advancing gravity in lockstep with the model the placement search assumed. This is what
+lets tucks/spins execute. In-memory playback (`run.py::run_in_memory`) is deterministic
+(no real-time gravity thread); the FCEUX emulator path sends the plan via
+`send_frame_sequence`.
 
 ```python
-if game.state.new_piece():
-    bot.update_state(game.state)
-    best_move, time_taken, moves_considered = bot.get_best_move(debug=False)
-    move_sequence = best_move.to_sequence()
-
-while move_sequence:
-    moves = move_sequence.pop(0)
-    for move in moves:
-        if move != "noop":
-            getattr(game, move)()
-    game.move_seq_complete()
+bot.update_state(state)
+best_move, _, _ = bot.get_best_move(debug=False)
+for locked in step_piece(state, best_move.to_frame_sequence()):
+    render(state)            # one frame rendered per step
+    if locked:
+        break
+# state.board now equals best_move.end_state.board (before line clears)
 ```
+
+The legacy threaded `Game` (`game.py`, "threading for continuous play") is still used by
+`train.py`/`train_with_recording.py`/`visualize.py`, but not by `run_in_memory`.
 
 ### State Cloning for Move Simulation
 

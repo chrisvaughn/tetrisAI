@@ -34,3 +34,9 @@ def shutdown_pool():
         pool.terminate()
         pool.join()
         pool = None
+
+
+def _evaluate_indexed_genome(item):
+    """Like _evaluate_genome, but returns (index, fitness) so results can arrive in any order."""
+    index, weights = item
+    return index, _evaluate_genome(weights)

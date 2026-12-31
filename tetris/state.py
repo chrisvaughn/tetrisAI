@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 
 from .board import Board
-from .constants import MS_PER_KEYPRESS
+from .constants import MS_PER_KEYPRESS_FCEUX
 from .pieces import PIECE_TYPE_IDS, Piece, Tetrominoes
 
 
@@ -37,7 +37,7 @@ class GameState:
         self._first_piece: bool = True
         self.piece_list = deque(piece_list) if piece_list is not None else None
         self.frames_per_cell: int = 0  # 0 = no fall simulation; set by Game or caller
-        self.ms_per_keypress: float = MS_PER_KEYPRESS
+        self.ms_per_keypress: float = MS_PER_KEYPRESS_FCEUX
         self._renderer = None  # lazily created BoardRenderer, used by display()
 
     def select_next_piece(self) -> Piece:
@@ -268,6 +268,9 @@ class GameState:
 
     def well_cells(self) -> int:
         return self.board.count_well_cells()
+
+    def right_well(self) -> int:
+        return self.board.right_well_ready()
 
     def count_cells(self) -> (int, int):
         return self.board.count_cells()

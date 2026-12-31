@@ -14,6 +14,7 @@ import argparse
 import math
 import os
 import pickle
+import random
 import threading
 import time
 
@@ -95,10 +96,11 @@ def load_top_genomes(save_file, count):
 class BotGame:
     """Runs one genome's bot in a loop, restarting after each game over."""
 
-    def __init__(self, genome, rank, gen_label, start_delay: float = 0.0):
+    def __init__(self, genome, rank, gen_label, seeds, start_delay: float = 0.0):
         self.genome = genome
         self.rank = rank
         self.gen_label = gen_label
+        self._seeds = seeds  # shared across all bots: game N uses seeds[N % len]
         self._start_delay = start_delay
         self._lock = threading.Lock()
         self._board = np.zeros((20, 10), dtype=int)
@@ -127,7 +129,10 @@ class BotGame:
                 time.sleep(0.5)
 
     def _play_game(self):
-        game = Game(level=19)
+        # Game N (0-indexed by games_played) uses the shared seed list, so every bot
+        # plays the same piece sequence for its Nth game. Wraps if a bot exceeds the list.
+        seed = self._seeds[self._games_played % len(self._seeds)]
+        game = Game(seed=seed, level=19)
         bot = WeightedBot(self.genome.weights, parallel=False, scoring="v2")
         game.start()
         move_seq = []
@@ -197,6 +202,28 @@ def make_canvas(bots, cols, cell, generation_stats):
     return canvas
 
 
+def nice_step(value_range, target_ticks=8):
+    """Round value_range/target_ticks up to a 'nice' number (1/2/2.5/5 × 10^k) so the
+    Y axis has ~target_ticks gridlines regardless of magnitude (line counts ~230 or
+    score ~400k)."""
+    if value_range <= 0:
+        return 1
+    raw = value_range / target_ticks
+    mag = 10 ** math.floor(math.log10(raw))
+    for m in (1, 2, 2.5, 5, 10):
+        if m * mag >= raw:
+            return max(1, int(m * mag))
+    return max(1, int(10 * mag))
+
+
+def fmt_value(v):
+    """Compact axis label: 142 -> '142', 100000 -> '100k', 2500 -> '2.5k'."""
+    v = int(round(v))
+    if abs(v) >= 1000:
+        return f"{v / 1000:g}k"
+    return str(v)
+
+
 def make_stats_canvas(generation_stats, width, height):
     canvas = np.zeros((height, width, 3), dtype=np.uint8)
     cv2.putText(canvas, "1:Games  2:Stats  Q:Quit", (5, height - 8), cv2.FONT_HERSHEY_PLAIN, 1.0, COLOR_BORDER, 1)
@@ -232,12 +259,12 @@ def make_stats_canvas(generation_stats, width, height):
         y = mt + ph - int((v - v0) / vr * ph)
         return x, max(mt, min(mt + ph, y))
 
-    # Y-axis grid and labels
-    v_step = 25
+    # Y-axis grid and labels — adaptive step so it works for line counts and 400k+ scores
+    v_step = nice_step(v1)
     for v in range(0, int(v1) + 1, v_step):
         _, y = px(g0, v)
         cv2.line(canvas, (ml, y), (ml + pw, y), (40, 40, 40), 1)
-        cv2.putText(canvas, str(v), (ml - 40, y + 4), cv2.FONT_HERSHEY_PLAIN, 0.9, COLOR_TEXT, 1)
+        cv2.putText(canvas, fmt_value(v), (ml - 40, y + 4), cv2.FONT_HERSHEY_PLAIN, 0.9, COLOR_TEXT, 1)
 
     # X-axis grid and labels — pick a round step that gives ~8 ticks
     raw_step = max(1, gr // 8)
@@ -288,9 +315,9 @@ def make_stats_canvas(generation_stats, width, height):
     return canvas
 
 
-def start_bots(genomes, first_gen_as_best):
+def start_bots(genomes, first_gen_as_best, seeds):
     bots = [
-        BotGame(g, i + 1, str(first_gen_as_best.get(g.id, "pop")), start_delay=i * BOT_STAGGER_S)
+        BotGame(g, i + 1, str(first_gen_as_best.get(g.id, "pop")), seeds, start_delay=i * BOT_STAGGER_S)
         for i, g in enumerate(genomes)
     ]
     for b in bots:
@@ -308,7 +335,17 @@ def main():
     parser.add_argument("--save-file", default="saves/save_lines.pkl")
     parser.add_argument("--count", type=int, default=16, help="number of bots to show (default 16)")
     parser.add_argument("--fps", type=int, default=10)
+    parser.add_argument(
+        "--games",
+        type=int,
+        default=100,
+        help="number of distinct seeds; the Nth game of every bot shares seeds[N] (wraps after this many)",
+    )
     args = parser.parse_args()
+
+    # One shared seed list for this run: all bots' Nth game uses the same seed, so the
+    # whole grid plays the same sequence per game number. Regenerated each script restart.
+    seeds = [random.randrange(2**31) for _ in range(max(1, args.games))]
 
     cols, rows, cell = best_layout(args.count)
     print(f"Layout: {cols}x{rows} grid, cell={cell}px, board={10 * cell}x{20 * cell}px")
@@ -322,7 +359,7 @@ def main():
     genomes, gen_stats, first_gen_as_best = load_top_genomes(args.save_file, args.count)
     print(f"Loaded {len(genomes)} genomes — staggering startup over {len(genomes) * BOT_STAGGER_S:.1f}s")
 
-    bots = start_bots(genomes, first_gen_as_best)
+    bots = start_bots(genomes, first_gen_as_best, seeds)
     last_mtime = os.path.getmtime(args.save_file)
     frame_ms = max(1, int(1000 / args.fps))
 
@@ -356,7 +393,7 @@ def main():
             print("Save file updated — reloading genomes...")
             stop_bots(bots)
             genomes, gen_stats, first_gen_as_best = load_top_genomes(args.save_file, args.count)
-            bots = start_bots(genomes, first_gen_as_best)
+            bots = start_bots(genomes, first_gen_as_best, seeds)
             last_mtime = mtime
             print(f"Loaded {len(genomes)} genomes")
 
