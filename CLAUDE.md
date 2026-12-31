@@ -148,7 +148,7 @@ uv run ruff check . && uv run ruff format . --check
 - **Board** (`board.py`): 10x20 grid with line clearing and collision detection
 - **Piece** (`pieces.py`): Tetromino pieces with rotation and movement logic
 
-**NES Tetris PRNG:** Uses authentic NES piece generation algorithm (`nes_prng()`) for reproducible piece sequences.
+**NES Tetris PRNG:** `tetris/nes_rng.py` reproduces the NES piece generator (per-frame LFSR plus reroll), seeded for reproducible piece sequences. It is tested against an FCEUX recording.
 
 ### Bot System (`bot/`)
 

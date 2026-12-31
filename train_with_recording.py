@@ -18,27 +18,10 @@ from pathlib import Path
 from random import randint
 
 from bot import GA, RandomBot, WeightedBot, Weights, get_pool
-from tetris import Game, Piece, Tetrominoes, TrainingRecorder
+from tetris import Game, Piece, TrainingRecorder
+from tetris.nes_rng import generate_piece_list
 
 run_evaluator_in_parallel = True
-
-
-def nes_prng(value: int):
-    bit1 = (value >> 1) & 1
-    bit9 = (value >> 9) & 1
-    lmb = bit1 ^ bit9
-    return (lmb << 15) | (value >> 1)
-
-
-def generate_piece_lists(num_pieces: int, seed: int = 0) -> list[Piece]:
-    pieces = []
-    for i in range(num_pieces):
-        value = nes_prng(seed)
-        seed = value
-        p = Tetrominoes[value % len(Tetrominoes)].clone()
-        p.set_position(6, 1)
-        pieces.append(p)
-    return pieces
 
 
 def main(args):
@@ -64,7 +47,7 @@ def main(args):
     # Generate piece lists for evaluation
     piece_lists = []
     for i in range(args.num_iterations):
-        piece_lists.append(generate_piece_lists(1000, randint(0, 10000000)))
+        piece_lists.append(generate_piece_list(1000, randint(0, 10000000)))
 
     # Create fitness function with recording
     fitness_methods = {

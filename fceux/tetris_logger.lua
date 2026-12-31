@@ -94,7 +94,7 @@ end
 local function read_prng()
     -- $0017 (lo byte) holds the high bits of the 16-bit LFSR value;
     -- $0018 (hi byte) holds the low bits. Swap so the result matches the
-    -- polynomial the Python nes_prng() step function operates on.
+    -- polynomial the Python step() in tetris/nes_rng.py operates on.
     return memory.readbyte(ADDR_PRNG_LO) * 256 + memory.readbyte(ADDR_PRNG_HI)
 end
 
