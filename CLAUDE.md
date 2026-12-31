@@ -178,6 +178,9 @@ All bots inherit from `BaseBot` and implement:
    - Weights evolved via GA in `train.py`
    - Supports parallel evaluation via multiprocessing pool
    - Evaluation functions in `evaluate.py`, predefined weights in `defined_weights.py`
+   - `fast_eval.py`: bitmask search + v2 scoring used by `Evaluator.best_move()`. The original
+     path (`search.py` + `scoring_v2()`) is the reference it is tested against, and still
+     handles `--debug` and `--scoring v1`
 
 2. **RandomBot** (`bot/random_bot/`):
    - Random move selection for baseline comparison
@@ -310,7 +313,9 @@ For WeightedBot, edit `bot/weighted_bot/evaluate.py`:
 
 - Add new heuristic function
 - Add corresponding weight to `Weights` dataclass
-- Update `scoring_func()` to incorporate new heuristic
+- Update `scoring_v2()` to incorporate new heuristic
+- Mirror it in `fast_eval.py` (`_WEIGHT_ORDER` and `place_and_score()`), the bitmask version
+  that training and playback actually use; `test_fast_eval.py` fails if the two differ
 - Retrain with GA to find optimal weight
 
 ### Training for Specific Metrics

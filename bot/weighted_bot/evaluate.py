@@ -5,6 +5,7 @@ from typing import List, Tuple, Union
 from tetris import MS_PER_FRAME, GameState, InvalidMove
 
 from .evaluation_pool import get_pool
+from .fast_eval import rank_candidates
 from .search import PlacementPath, apply_placement, find_all_placements
 
 
@@ -122,6 +123,7 @@ class Evaluator:
         self.parallel = parallel
         self._lookahead = lookahead
         self._beam_width = beam_width
+        self._scoring = scoring
         if scoring == "v1":
             self.scoring_func = self.scoring_v1
         elif scoring == "v2":
@@ -207,6 +209,7 @@ class Evaluator:
         return lines * safety
 
     def scoring_v2(self, state: GameState) -> Tuple[float, dict]:
+        # Mirrored by fast_eval.place_and_score, which must change together with this.
         holes, depth_weighted = state.count_holes()
         cells, weighted_cells = state.count_cells()
         lines = state.check_full_lines()
@@ -269,6 +272,38 @@ class Evaluator:
         return best if best > float("-inf") else move.score
 
     def best_move(self, debug=False) -> Tuple[Move, float, int]:
+        # Debug output needs the per-feature values, which only the reference path records.
+        if self._scoring == "v2" and not debug:
+            return self._best_move_fast()
+        return self._best_move_reference(debug)
+
+    def _best_move_fast(self) -> Tuple[Move, float, int]:
+        """Same result as `_best_move_reference` for v2 scoring, without `score_parameters`."""
+        start = time.time()
+        initial = self._initial_state
+        candidates = rank_candidates(
+            initial, self._weights, self._lookahead, self._beam_width, self._BURN_DANGER_HEIGHT
+        )
+        best = candidates[0]
+        placement = best.lock.to_path()
+        end_state = initial.clone()
+        apply_placement(end_state, placement)
+        end_state.check_full_lines()
+        piece = initial.current_piece
+        move = Move(
+            (placement.rot - piece.current_shape_idx) % len(piece.shapes),
+            placement.x - piece.zero_based_corner_xy[0],
+            best.score,
+            {},
+            None,
+            best.lines,
+            end_state,
+            placement.soft_drop_rows,
+            placement.inputs,
+        )
+        return move, time.time() - start, len(candidates)
+
+    def _best_move_reference(self, debug=False) -> Tuple[Move, float, int]:
         start = time.time()
         candidates = self.evaluate_all_moves()
 
