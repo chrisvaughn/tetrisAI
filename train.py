@@ -3,6 +3,7 @@ import argparse
 import os
 import pickle
 from random import randrange
+from typing import NamedTuple
 
 import numpy as np
 
@@ -13,6 +14,24 @@ from bot.weighted_bot.evolution import GameSeeds
 from tetris import Board, Game, GameState, Piece, frames_per_cell_by_level
 from tetris.game import score_by_number_of_lines_cleared
 from tetris.nes_rng import generate_piece_list
+
+
+class Start(NamedTuple):
+    """Where a game picks up: the board, and the lines cleared so far, which set the level."""
+
+    board: np.ndarray
+    lines: int
+
+
+def save_starts(path, starts: list[Start]):
+    np.savez_compressed(
+        path, boards=np.array([s.board != 0 for s in starts], dtype=np.uint8), lines=[s.lines for s in starts]
+    )
+
+
+def load_starts(path) -> list[Start]:
+    with np.load(path) as data:
+        return [Start(board.astype(int), int(lines)) for board, lines in zip(data["boards"], data["lines"])]
 
 
 class GenomeFitness:
@@ -31,6 +50,8 @@ class GenomeFitness:
         soft_drop_score=False,
         consistency=False,
         unseen_piece=False,
+        starts=None,
+        reaction_frames=0,
     ):
         self.piece_lists = piece_lists
         self.result_key = result_key
@@ -43,6 +64,8 @@ class GenomeFitness:
         self.soft_drop_score = soft_drop_score
         self.consistency = consistency
         self.unseen_piece = unseen_piece
+        self.starts = starts  # boards to start from instead of an empty one
+        self.reaction_frames = reaction_frames
         self._seeds = None
 
     def _games(self, seeds):
@@ -52,6 +75,12 @@ class GenomeFitness:
             self._seeds = seeds
             self.piece_lists = [generate_piece_list(1000, seed) for seed in seeds]
         return self.piece_lists
+
+    def _start(self, game, seeds):
+        """The same seed always gets the same start, so that all genomes play the same games."""
+        if not self.starts:
+            return None
+        return self.starts[(seeds[game] if seeds is not None else game) % len(self.starts)]
 
     def __call__(self, weights, seeds=None):
         bot = create_bot(
@@ -64,8 +93,15 @@ class GenomeFitness:
             unseen_piece=self.unseen_piece,
         )
         results = []
-        for piece_list in self._games(seeds):
-            result = simulate_game(bot, piece_list, max_lines=self.max_lines, soft_drop_score=self.soft_drop_score)
+        for game, piece_list in enumerate(self._games(seeds)):
+            result = simulate_game(
+                bot,
+                piece_list,
+                max_lines=self.max_lines,
+                soft_drop_score=self.soft_drop_score,
+                start=self._start(game, seeds),
+                reaction_frames=self.reaction_frames,
+            )
             results.append(result[self.result_key])
         results = sorted(results)
         n = len(results)
@@ -135,6 +171,13 @@ def main(args):
         n_seeded = len(seed_weights) * args.seeds_per_genome
         print(f"{len(seed_weights)} seed(s) × {args.seeds_per_genome} variants = {n_seeded} seeded genomes")
 
+    starts = None
+    if args.start_file:
+        starts = load_starts(args.start_file)
+        print(f"Games start from {len(starts)} saved boards in {args.start_file}")
+    if args.reaction_frames:
+        print(f"Reaction delay: {args.reaction_frames} frames")
+
     fitness_methods = {
         "score": top_two_thirds_avg_of(
             piece_lists,
@@ -148,6 +191,8 @@ def main(args):
             args.soft_drop_score,
             args.consistency,
             args.unseen_piece,
+            starts,
+            args.reaction_frames,
         ),
         "lines": top_two_thirds_avg_of(
             piece_lists,
@@ -160,6 +205,8 @@ def main(args):
             args.fitness_fraction,
             consistency=args.consistency,
             unseen_piece=args.unseen_piece,
+            starts=starts,
+            reaction_frames=args.reaction_frames,
         ),
     }
     ga = GA(
@@ -220,6 +267,8 @@ def top_two_thirds_avg_of(
     soft_drop_score=False,
     consistency=False,
     unseen_piece=False,
+    starts=None,
+    reaction_frames=0,
 ):
     return GenomeFitness(
         piece_lists,
@@ -233,19 +282,42 @@ def top_two_thirds_avg_of(
         soft_drop_score,
         consistency,
         unseen_piece,
+        starts,
+        reaction_frames,
     )
 
 
-def simulate_game(bot, piece_list: list[Piece], max_lines: int = None, level: int = 19, soft_drop_score: bool = False):
-    """Fast synchronous game simulation for training — no threading, no sleeping."""
+def level_after(starting_level: int, lines: int) -> int:
+    first_advance_lines = min(starting_level * 10 + 10, max(100, starting_level * 10 - 50))
+    if lines < first_advance_lines:
+        return starting_level
+    return starting_level + 1 + (lines - first_advance_lines) // 10
+
+
+def simulate_game(
+    bot,
+    piece_list: list[Piece],
+    max_lines: int = None,
+    level: int = 19,
+    soft_drop_score: bool = False,
+    start: Start = None,
+    reaction_frames: int = 0,
+):
+    """Fast synchronous game simulation for training — no threading, no sleeping.
+
+    `level` is the level the game began at. With `start`, play continues from there, and `max_lines` and the
+    returned lines and score count only what is cleared after it. Also returns the last board.
+    """
     state = GameState(piece_list=list(piece_list))
-    state.board = Board()
-    state.frames_per_cell = frames_per_cell_by_level[level]
+    state.board = Board(board=start.board.copy()) if start else Board()
+    state.reaction_frames = reaction_frames
 
     lines = 0
     score = 0
     starting_level = level
-    first_advance_lines = min(level * 10 + 10, max(100, level * 10 - 50))
+    lines_before = start.lines if start else 0
+    level = level_after(starting_level, lines_before)
+    state.frames_per_cell = frames_per_cell_by_level.get(level, 1)
 
     cp = state.select_next_piece()
     next_p = state.piece_list[0].clone() if state.piece_list else None
@@ -272,11 +344,8 @@ def simulate_game(bot, piece_list: list[Piece], max_lines: int = None, level: in
         cleared = best_move.lines_completed
         if cleared > 0:
             lines += cleared
-            if lines >= first_advance_lines:
-                new_level = starting_level + 1 + (lines - first_advance_lines) // 10
-                if new_level != level:
-                    level = new_level
-                    state.frames_per_cell = frames_per_cell_by_level.get(level, 1)
+            level = level_after(starting_level, lines_before + lines)
+            state.frames_per_cell = frames_per_cell_by_level.get(level, 1)
             if cleared <= len(score_by_number_of_lines_cleared):
                 score += score_by_number_of_lines_cleared[cleared - 1] * (level + 1)
 
@@ -290,7 +359,7 @@ def simulate_game(bot, piece_list: list[Piece], max_lines: int = None, level: in
             next_p.set_position(6, 1)
         state.update(state.board, cp, next_p)
 
-    return {"lines": lines, "score": score}
+    return {"lines": lines, "score": score, "board": state.board.board}
 
 
 def evaluate_with_bot(bot: WeightedBot, piece_list: list[Piece], max_lines: int = None):
@@ -454,6 +523,20 @@ if __name__ == "__main__":
         type=int,
         default=20,
         help="fresh random genomes injected on each restart (default: 20)",
+    )
+    parser.add_argument(
+        "--start-file",
+        dest="start_file",
+        metavar="PATH",
+        help="start every game from a board saved by record_starts.py instead of an empty one; "
+        "--max-lines and the fitness then count from there",
+    )
+    parser.add_argument(
+        "--reaction-frames",
+        dest="reaction_frames",
+        type=int,
+        default=0,
+        help="frames a new piece falls before the first button press (default: 0; emulator play has 4)",
     )
     args = parser.parse_args()
     main(args)
