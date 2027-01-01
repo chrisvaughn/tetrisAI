@@ -5,7 +5,7 @@ zero_based = 3, 7
 
 
 def test_i():
-    piece = Tetrominoes[0]
+    piece = Tetrominoes[0].clone()
     piece.set_position(position[0], position[1])
     x, y = piece.zero_based_corner_xy
     assert (x, y) == (zero_based[0], zero_based[1])
@@ -65,7 +65,7 @@ def test_i():
 
 
 def test_l():
-    piece = Tetrominoes[1]
+    piece = Tetrominoes[1].clone()
     piece.set_position(position[0], position[1])
     x, y = piece.zero_based_corner_xy
     assert (x, y) == (zero_based[0], zero_based[1])
@@ -124,7 +124,7 @@ def test_l():
 
 
 def test_j():
-    piece = Tetrominoes[2]
+    piece = Tetrominoes[2].clone()
     piece.set_position(position[0], position[1])
     x, y = piece.zero_based_corner_xy
     assert (x, y) == (zero_based[0], zero_based[1])
