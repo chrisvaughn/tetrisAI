@@ -110,6 +110,22 @@ uv run python train.py --no-parallel  # Disable parallel evaluation
 - `--seed-file <path>`: Seed population from best genome in a save file (repeatable)
 - `--seed-builtin <lines|score>`: Seed population from built-in defined weights (repeatable)
 - `--soft-drop-score`: With `--fitness score`, award NES soft-drop points (1 per row of each piece's final drop); default off so existing save files stay comparable
+- `--start-file <path>`: Start every game from a saved board instead of an empty one (see below)
+- `--reaction-frames <int>`: Frames a new piece falls before the first button press (default: 0). Use 4 for
+  weights meant for the emulator at level 29, where it rules out many moves
+
+**Training for level 29:** `record_starts.py` plays games with a trained genome and saves the boards it has
+at 222 lines. Training from those covers the last lines at level 19 speed and then level 29, which starts at
+230. `--max-lines` and the fitness count from the saved board. Validated scores are only comparable between runs
+with the same start file.
+
+```bash
+uv run python record_starts.py --save-file saves/save_score.pkl --beam-width 10 --unseen-piece \
+  --output saves/starts_222.npz
+uv run python train.py --fitness lines --consistency --fitness-fraction 0.5 --max-lines 0 \
+  --beam-width 10 --unseen-piece --reaction-frames 4 --start-file saves/starts_222.npz \
+  --save-file saves/save_level29.pkl
+```
 
 **Games:** every generation plays new games (the same ones for all its genomes), so genomes cannot
 overfit to particular piece sequences. The top 5 of each generation are then replayed on 500 fixed
