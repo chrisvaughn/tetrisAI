@@ -1,11 +1,10 @@
 """Tests for the training games."""
 
 import numpy as np
-import pytest
 
 from bot.weighted_bot.defined_weights import by_mode
 from tetris.nes_rng import generate_piece_list
-from train import GenomeFitness, Start, create_bot, level_after, load_starts, save_starts, simulate_game
+from train import GenomeFitness, Start, create_bot, load_starts, save_starts, simulate_game
 
 WEIGHTS = by_mode["lines"]
 
@@ -27,11 +26,6 @@ class SpeedRecorder:
 
     def get_best_move(self, debug):
         return self.bot.get_best_move(debug)
-
-
-@pytest.mark.parametrize(("lines", "level"), [(0, 19), (139, 19), (140, 20), (229, 28), (230, 29), (245, 30)])
-def test_level_after(lines, level):
-    assert level_after(19, lines) == level
 
 
 def test_continuing_from_a_start_is_the_same_as_playing_on():

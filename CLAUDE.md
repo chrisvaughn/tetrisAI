@@ -78,6 +78,8 @@ uv run python run.py --bot-model WeightedBotScore --save-file saves/save_score.p
 - `--beam-width <int>`: Limit lookahead to top-N level-1 candidates (default: all)
 - `--unseen-piece`: Also average over the piece after the next one, which the bot cannot see, weighted by
   its NES odds (implies `--lookahead`). Much stronger, about 5x slower. Use it with weights trained with it
+- `--switch-to <save file|built-in weights>`: Change weights shortly before level 29, where surviving needs
+  different play. `--switch-gen` picks the generation, `--switch-lines` the moment (default: 8 lines before level 29)
 - `--scoring <v1|v2>`: Scoring system version (default: v2)
 
 ### Training Bots
@@ -327,7 +329,7 @@ and the reference path uses `search.py`.
 With `--emulator` flag, the system:
 
 1. Captures the screen from FCEUX
-2. Uses the vision system to detect the board, current piece, preview and level. The bot must decide from the
+2. Uses the vision system to detect the board, current piece, preview, level and lines. The bot must decide from the
    screen only, so that it could also play a real NES; only the bridge's steering reads NES memory
 3. Plans the placement when a new piece appears
 4. Sends the steering target to the Lua bridge, which presses the buttons

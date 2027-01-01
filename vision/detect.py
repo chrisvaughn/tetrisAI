@@ -21,6 +21,7 @@ NESTOPIA_OFFSETS = {
     "board": (47, 209, 95, 176),
     "next_piece": (111, 143, 191, 223),
     "level": (168, 176, 208, 224),
+    "lines": (24, 32, 152, 176),
 }
 FCEUX_OFFSETS = {
     # 160×80 px gives exactly 8×8 px per NES tile — no fractional rounding that
@@ -29,6 +30,7 @@ FCEUX_OFFSETS = {
     "board": (55, 215, 95, 175),
     "next_piece": (119, 151, 191, 223),
     "level": (176, 184, 208, 224),
+    "lines": (31, 39, 152, 176),
 }
 
 # The digits 0-9 of the game's font, one byte per row of 8 pixels.
@@ -61,6 +63,28 @@ _DIGIT_MIN_MATCH = 0.8  # correlation with the template, 1.0 is identical
 _DIGIT_MIN_LEAD = 0.03  # over the second best digit
 
 
+class LineCounter:
+    """The cleared lines as read from the screen once per piece, ignoring single misreadings.
+
+    A piece clears at most four lines. A reading that does not fit the count so far only counts once
+    the next one fits it.
+    """
+
+    def __init__(self):
+        self.lines = 0
+        self._doubtful: Union[int, None] = None
+
+    def update(self, reading: Union[int, None]) -> int:
+        if reading is None:
+            return self.lines
+        if any(before is not None and 0 <= reading - before <= 4 for before in (self.lines, self._doubtful)):
+            self.lines = reading
+            self._doubtful = None
+        else:
+            self._doubtful = reading
+        return self.lines
+
+
 class Detectorist:
     def __init__(self, offsets: dict = None):
         if offsets is None:
@@ -68,6 +92,7 @@ class Detectorist:
         self._board_region: Tuple[int, int, int, int] = offsets["board"]
         self._next_piece_region: Tuple[int, int, int, int] = offsets["next_piece"]
         self._level_region: Tuple[int, int, int, int] = offsets["level"]
+        self._lines_region: Tuple[int, int, int, int] = offsets["lines"]
         self.image: Union[np.ndarray, None] = None
         self._board: Union[Board, None] = None
         self._current_piece: Union[Piece, None] = None
@@ -143,17 +168,24 @@ class Detectorist:
     def detect_level(self) -> Union[int, None]:
         """The level number on the screen, or None if it cannot be read. The game only shows it
         correctly up to 29."""
+        return self._read_number(self._level_region)
+
+    def detect_lines(self) -> Union[int, None]:
+        """The number of cleared lines on the screen, or None if it cannot be read."""
+        return self._read_number(self._lines_region)
+
+    def _read_number(self, region: Tuple[int, int, int, int]) -> Union[int, None]:
         if self.image is None:
             raise Exception("image shouldn't be None")
-        y0, y1, x0, x1 = self._level_region
-        level = 0
+        y0, y1, x0, x1 = region
+        number = 0
         for left in range(x0, x1, 8):
             # One pixel of room on each side, as captures can be slightly shifted.
             digit = _read_digit(self.image[y0 - 1 : y1 + 1, left - 1 : left + 9])
             if digit is None:
                 return None
-            level = level * 10 + digit
-        return level
+            number = number * 10 + digit
+        return number
 
     def _locking_piece_id(self) -> int:
         """Piece-type id of the piece currently being locked (the most recently

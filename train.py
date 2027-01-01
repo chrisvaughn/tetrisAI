@@ -13,6 +13,7 @@ from bot.weighted_bot.defined_weights import by_mode as defined_weights_by_mode
 from bot.weighted_bot.evolution import GameSeeds
 from tetris import Board, Game, GameState, Piece, frames_per_cell_by_level
 from tetris.game import score_by_number_of_lines_cleared
+from tetris.levels import level_after
 from tetris.nes_rng import generate_piece_list
 
 
@@ -285,13 +286,6 @@ def top_two_thirds_avg_of(
         starts,
         reaction_frames,
     )
-
-
-def level_after(starting_level: int, lines: int) -> int:
-    first_advance_lines = min(starting_level * 10 + 10, max(100, starting_level * 10 - 50))
-    if lines < first_advance_lines:
-        return starting_level
-    return starting_level + 1 + (lines - first_advance_lines) // 10
 
 
 def simulate_game(
