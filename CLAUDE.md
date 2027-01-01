@@ -120,6 +120,11 @@ uv run pytest tests/tetris/test_board.py
 uv run pytest --cov=tetris --cov=bot
 ```
 
+Rust unit tests live at the bottom of `rust/src/lib.rs`; run them with `cargo test` in `rust/`
+(needs a Python with `libpython`, see `.github/workflows/main.yml`). They check single functions.
+That Rust and Python choose identical moves is checked by `tests/bot/weighted_bot/test_fast_eval.py`,
+which skips its Rust half if the module is not installed (`uv sync --extra fast`, `pytest -rs` shows skips).
+
 ### Code Formatting
 
 **After every code change, run:**
@@ -188,7 +193,7 @@ All bots inherit from `BaseBot` and implement:
      path (`search.py` + `scoring_v2()`) is the reference it is tested against, and still
      handles `--debug` and `--scoring v1`
    - `rust/src/lib.rs`: port of `fast_eval.py`, used automatically when installed. After editing
-     it, rerun `uv sync --extra fast` and run `cargo fmt && cargo clippy` in `rust/`
+     it, rerun `uv sync --extra fast` and run `cargo fmt && cargo clippy && cargo test` in `rust/`
 
 2. **RandomBot** (`bot/random_bot/`):
    - Random move selection for baseline comparison
