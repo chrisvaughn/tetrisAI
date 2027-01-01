@@ -1,3 +1,4 @@
+import fcntl
 import os
 import random
 import subprocess
@@ -14,6 +15,8 @@ ROM_PATH = "../ROMS/Tetris.nes"
 
 CMD_FILE = "/tmp/fceux_tetris_cmd"
 ACK_FILE = "/tmp/fceux_tetris_ack"
+LEVEL_FILE = "/tmp/fceux_tetris_level"
+LOCK_FILE = "/tmp/fceux_tetris_lock"
 
 HOLD_FRAMES = 1
 GAP_FRAMES = 1
@@ -22,8 +25,30 @@ ACK_TIMEOUT = 5.0
 dir_path = os.path.dirname(os.path.realpath(__file__))
 
 
+def _claim_emulator():
+    """Make this process the only one that drives FCEUX, or raise RuntimeError.
+
+    Two emulators would fight over the same command files, and a script that starts itself again by
+    accident would otherwise open windows without end. The lock is held for as long as the returned
+    file is open. It stops programs that start at the same moment; the process check finds an FCEUX
+    that was opened by hand or left behind.
+    """
+    lock = open(LOCK_FILE, "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        raise RuntimeError("Another program is already driving FCEUX. Stop it first.") from None
+    found = subprocess.run(["pgrep", "-x", FCEUX_NAME], stdout=subprocess.DEVNULL).returncode
+    if found != 1:  # 0: running, anything else: pgrep failed, so we cannot tell
+        lock.close()
+        raise RuntimeError("FCEUX is already open, or could not be checked for. Close it first.")
+    return lock
+
+
 class FCEUXEmulator:
     def __init__(self, music=False, level=19, sound=False, manual_start=False):
+        self._lock = _claim_emulator()
         self.name = FCEUX_NAME
         self._dropping = False
 
@@ -36,7 +61,7 @@ class FCEUXEmulator:
             "move_down": "down",
         }
 
-        for f in (CMD_FILE, ACK_FILE):
+        for f in (CMD_FILE, ACK_FILE, LEVEL_FILE):
             if os.path.exists(f):
                 os.remove(f)
 
@@ -156,9 +181,19 @@ class FCEUXEmulator:
             return self.capturer.latest_image()
         return None
 
+    def level(self) -> int | None:
+        """The level the game is on, as the bridge reads it from NES RAM. None if not known yet."""
+        try:
+            with open(LEVEL_FILE) as f:
+                return int(f.read())
+        except OSError, ValueError:
+            return None
+
     def destroy(self):
         self.capturer.stop()
         self.process.kill()
+        self.process.wait()
+        self._lock.close()
         for f in (CMD_FILE, ACK_FILE):
             if os.path.exists(f):
                 os.remove(f)

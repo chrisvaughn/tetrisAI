@@ -258,7 +258,8 @@ def _run_with_emulator(args, bot, emulator):
     piece_stats = Counter()
 
     gs = GameState(args.seed)
-    gs.frames_per_cell = frames_per_cell_by_level.get(args.level, 2)
+    level = args.level
+    gs.frames_per_cell = frames_per_cell_by_level.get(level, 1)
     detector = Detectorist(FCEUX_OFFSETS)
 
     expected_state: Union[GameState, None] = None
@@ -318,6 +319,11 @@ def _run_with_emulator(args, bot, emulator):
                 gs.board.print()
                 print_board_diff(expected_state.board, gs.board)
                 print("\n")
+            game_level = emulator.level()
+            if game_level is not None and game_level != level:
+                level = game_level
+                gs.frames_per_cell = frames_per_cell_by_level.get(level, 1)
+                print(f"Level {level}")
             # Only needed here: the preview changes when a new piece appears.
             gs.next_piece = detector.detect_next_piece()
             # Plan from the current detected state; the closed-loop bridge steers reactively,
@@ -366,7 +372,7 @@ def _run_with_emulator(args, bot, emulator):
             decision_move = best_move
 
         if viewer is not None:
-            info = {"Move": move_count, "Lines": lines_completed}
+            info = {"Move": move_count, "Lines": lines_completed, "Level": level}
             if not viewer.update(gs, decision_move, info=info):
                 break
             decision_move = None
