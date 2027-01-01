@@ -105,6 +105,13 @@ uv run python train.py --no-parallel  # Disable parallel evaluation
 - `--seed-builtin <lines|score>`: Seed population from built-in defined weights (repeatable)
 - `--soft-drop-score`: With `--fitness score`, award NES soft-drop points (1 per row of each piece's final drop); default off so existing save files stay comparable
 
+**Games:** every generation plays new games (the same ones for all its genomes), so genomes cannot
+overfit to particular piece sequences. The top 5 of each generation are then replayed on 500 fixed
+validation games, and the winner is stored in `best_for_each_generation` with its validation score
+(`validated=` in the log). Parents are chosen by the training score only. Validation games are the same
+in every run, so validated scores are comparable between runs with the same settings. Saves from before
+this existed keep playing their own fixed games when resumed.
+
 **Auto-resume:** Training automatically resumes from the save file if it already exists — no extra flag needed. The save file defaults to `saves/save_{fitness_method}.pkl` (the `saves/` directory is gitignored).
 
 ### Testing

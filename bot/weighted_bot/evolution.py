@@ -2,13 +2,13 @@ import multiprocessing
 import os
 import pickle
 import random
-from dataclasses import dataclass
-from typing import Callable, List
+from dataclasses import dataclass, replace
+from typing import Callable, List, Optional, Tuple
 
 from progressbar import ETA, Bar, Percentage, ProgressBar
 
 from .evaluate import Weights
-from .evaluation_pool import _evaluate_indexed_genome, _genome_worker_init
+from .evaluation_pool import _evaluate_indexed_genome, _genome_worker_init, evaluate
 
 
 @dataclass
@@ -16,6 +16,28 @@ class Genome:
     weights: Weights = None
     fitness: float = 0.0
     id: int = 0
+
+
+@dataclass(frozen=True)
+class GameSeeds:
+    """Which games a run plays: new ones every generation, so genomes cannot adapt to particular
+    piece sequences, and a fixed validation set that is never used to choose parents.
+    """
+
+    run_seed: int
+    games_per_set: int
+    validation_sets: int = 5
+
+    def _draw(self, label) -> Tuple[int, ...]:
+        rng = random.Random(label)
+        return tuple(rng.randrange(1 << 32) for _ in range(self.games_per_set))
+
+    def training(self, gen: int) -> Tuple[int, ...]:
+        return self._draw(f"training-{self.run_seed}-{gen}")
+
+    def validation(self) -> List[Tuple[int, ...]]:
+        """The same for every run, so validated scores can be compared between runs."""
+        return [self._draw(f"validation-{i}") for i in range(self.validation_sets)]
 
 
 @dataclass
@@ -28,6 +50,7 @@ class SaveState:
     generation_stats: list = None
     restart_generations: list = None
     last_restart_gen: int = 0
+    game_seeds: Optional[GameSeeds] = None  # None: every generation plays piece_lists
 
 
 def _atomic_pickle(obj, path: str):
@@ -55,7 +78,9 @@ class GA:
         seed_noise: float = 0.3,
         restart_noise: float = 2.0,
         restart_random_count: int = 20,
+        game_seeds: Optional[GameSeeds] = None,
     ):
+        """With `game_seeds`, `fitness` is called as fitness(weights, seeds), otherwise as fitness(weights)."""
         self.population_size = population_size
         self.generations = generations
         self.fitness = fitness
@@ -68,12 +93,14 @@ class GA:
         self._seed_noise = seed_noise
         self._restart_noise = restart_noise
         self._restart_random_count = restart_random_count
+        self.game_seeds = game_seeds
         self.best_per_generation = []
         self.generation_stats = []
         self.restart_generations = []
         self._pool = None
 
         self.select_best_n = 20
+        self.validate_n = 5
         self.mutation_rate = 0.15
         self.mutation_step = 0.4
         self.genome_count = 0
@@ -123,24 +150,42 @@ class GA:
             return {}
         return partial["fitness"]
 
+    def _evaluate_all(self, tasks: list):
+        """Yields (index, fitness) for (index, weights, seeds) tasks, in any order."""
+        if self._pool is not None:
+            return self._pool.imap_unordered(_evaluate_indexed_genome, tasks)
+        return ((i, evaluate(self.fitness, w, seeds)) for i, w, seeds in tasks)
+
+    def _validated_best(self, best: List[Genome]) -> Genome:
+        """The top genome by validation score, which becomes its fitness.
+
+        A copy: the original may live on as an elite parent and be scored on other games.
+        """
+        candidates = best[: self.validate_n]
+        sets = self.game_seeds.validation()
+        totals = [0.0] * len(candidates)
+        for i, fitness in self._evaluate_all(
+            [(i, g.weights, seeds) for i, g in enumerate(candidates) for seeds in sets]
+        ):
+            totals[i] += fitness
+        top = max(range(len(candidates)), key=totals.__getitem__)
+        return replace(candidates[top], fitness=totals[top] / len(sets))
+
     def select_best(self, genomes: List[Genome], gen: int, progress=True):
         # Each finished genome is checkpointed, so an interruption only loses the ones in flight.
         weights = [g.weights for g in genomes]
         done = self._load_partial(gen, genomes)
         if done:
             print(f"Resuming generation {gen}: {len(done)}/{len(genomes)} genomes already evaluated")
-        todo = [(i, w) for i, w in enumerate(weights) if i not in done]
+        seeds = self.game_seeds.training(gen) if self.game_seeds else None
+        todo = [(i, w, seeds) for i, w in enumerate(weights) if i not in done]
 
         pbar = None
         if progress:
             pbar = ProgressBar(widgets=[Percentage(), Bar(), ETA()], maxval=len(genomes)).start()
             pbar.update(len(done))
 
-        if self._pool is not None:
-            results = self._pool.imap_unordered(_evaluate_indexed_genome, todo)
-        else:
-            results = ((i, self.fitness(w)) for i, w in todo)
-        for i, fitness in results:
+        for i, fitness in self._evaluate_all(todo):
             done[i] = fitness
             _atomic_pickle(
                 {"generation": gen, "command_args": self.command_args, "weights": weights, "fitness": done},
@@ -176,8 +221,9 @@ class GA:
             return False
         if len(self.best_per_generation) < window:
             return False
-        recent = [g.fitness for g in self.best_per_generation[-window:]]
-        oldest, newest = recent[0], recent[-1]
+        # Validated scores can also go down, so compare the best before the window with the best in it.
+        history = [g.fitness for g in self.best_per_generation]
+        oldest, newest = max(history[: -window + 1]), max(history[-window + 1 :])
         if oldest == 0:
             return newest == 0
         return (newest - oldest) / abs(oldest) < min_improvement
@@ -226,6 +272,8 @@ class GA:
             self.generation_stats = getattr(save, "generation_stats", None) or []
             self.restart_generations = getattr(save, "restart_generations", None) or []
             self._last_restart_gen = getattr(save, "last_restart_gen", 0)
+            # Saves from before game_seeds existed keep their fixed games, so their scores stay comparable.
+            self.game_seeds = getattr(save, "game_seeds", None)
         else:
             genomes = self.create_initial()
             current = 1
@@ -240,6 +288,7 @@ class GA:
                     self.generation_stats,
                     self.restart_generations,
                     self._last_restart_gen,
+                    self.game_seeds,
                 ),
                 self.save_file,
             )
@@ -266,8 +315,13 @@ class GA:
                 stats = {"gen": gen, "best": best[0].fitness, "mean": mean, "std": std}
                 self.generation_stats.append(stats)
                 print(f"  best={stats['best']:.2f}  mean={mean:.2f}  std={std:.2f}")
-                print(best[0])
-                self.best_per_generation.append(best[0])
+                top = best[0]
+                if self.game_seeds:
+                    top = self._validated_best(best)
+                    stats["validated"] = top.fitness
+                    print(f"  validated={top.fitness:.2f}")
+                print(top)
+                self.best_per_generation.append(top)
                 if self._is_stalled(gen):
                     print(
                         f"Stall detected at generation {gen}, restarting from top {len(best)} genomes "
@@ -288,6 +342,7 @@ class GA:
                         self.generation_stats,
                         self.restart_generations,
                         self._last_restart_gen,
+                        self.game_seeds,
                     ),
                     self.save_file,
                 )
@@ -297,4 +352,4 @@ class GA:
                 self._pool.join()
                 self._pool = None
 
-        return self.select_best(genomes, self.generations + 1)[0]
+        return max(self.best_per_generation, key=lambda g: g.fitness, default=None)
