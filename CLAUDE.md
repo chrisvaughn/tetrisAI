@@ -12,24 +12,23 @@ This is a Tetris AI project implementing bot strategies using Genetic Algorithms
 
 ```bash
 # Setup with uv
-uv venv 3.14
+uv venv --python 3.14
 ```
 
 ### Dependencies
 
 ```bash
-# For macOS with emulator support
-uv sync --extra macOS
+# uv removes the extras that a sync leaves out, so name all that the machine needs every time.
 
-# For Linux training environment (no emulator)
-uv sync
+# macOS: emulator support plus the Rust move evaluation
+uv sync --extra macOS --extra fast
 
-# Add the Rust move evaluation (~50x faster training; needs a Rust toolchain)
+# Linux training environment (no emulator)
 uv sync --extra fast
 ```
 
-`train.py` prints `Move evaluation: Rust` or `Python` at startup. A plain `uv sync` removes the
-Rust module again, so always repeat `--extra fast`.
+The Rust move evaluation (`fast`) makes training ~50x faster and needs a Rust toolchain; leave the
+extra out to use the Python version. `train.py` prints `Move evaluation: Rust` or `Python` at startup.
 
 ## Running the Code
 
@@ -72,7 +71,8 @@ uv run python run.py --bot-model WeightedBotScore --save-file saves/save_score.p
 - `--drop`: Enable soft drop (emulator only)
 - `--seed <int>`: Set RNG seed for reproducibility
 - `--level <int>`: Starting level (default: 19)
-- `--debug`: Enable detailed debug logging
+- `--debug`: Detailed logging for emulator play, which also switches to the slower reference move evaluation.
+  In-memory games ignore it
 - `--lookahead`: Evaluate next piece for each candidate move (uses `lines_lookahead` weights by default)
 - `--beam-width <int>`: Limit lookahead to top-N level-1 candidates (default: all)
 - `--unseen-piece`: Also average over the piece after the next one, which the bot cannot see, weighted by
@@ -135,7 +135,7 @@ uv run pytest --cov=tetris --cov=bot
 Rust unit tests live at the bottom of `rust/src/lib.rs`; run them with `cargo test` in `rust/`
 (needs a Python with `libpython`, see `.github/workflows/main.yml`). They check single functions.
 That Rust and Python choose identical moves is checked by `tests/bot/weighted_bot/test_fast_eval.py`,
-which skips its Rust half if the module is not installed (`uv sync --extra fast`, `pytest -rs` shows skips).
+which skips its Rust half if the module is not installed (see Dependencies, `pytest -rs` shows skips).
 
 ### Code Formatting
 
@@ -145,11 +145,7 @@ which skips its Rust half if the module is not installed (`uv sync --extra fast`
 uv run ruff check --fix . && uv run ruff format .
 ```
 
-Then verify it's clean (same check CI runs):
-
-```bash
-uv run ruff check . && uv run ruff format . --check
-```
+CI runs the same checks without fixing: `uv run ruff check . && uv run ruff format . --check`.
 
 ## Architecture
 
@@ -175,10 +171,9 @@ uv run ruff check . && uv run ruff format . --check
 
 ### Bot System (`bot/`)
 
-All bots inherit from `BaseBot` and implement:
+All bots inherit from `BaseBot`, which provides `update_state(state)`, and implement:
 
-- `update_state(state)`: Receive current game state
-- `get_best_move(debug)`: Return `BotMove` with rotations and translations
+- `get_best_move(debug)`: Return `(best_move, time_taken, moves_considered)`, where `best_move` is a `BotMove`
 - `evaluate_move(rotations, translation)`: Score individual moves
 
 **BotMove Structure:**
@@ -190,8 +185,8 @@ All bots inherit from `BaseBot` and implement:
 - `lines_completed`: Lines cleared by this move
 - `input_sequence`: Per-frame action plan from the placement search (one action per NES frame)
 - `to_frame_sequence()`: Per-frame action tuples (incl. `noop` waits) — used by playback
-- `to_sequence()`: Legacy net rotate-then-slide action list (no timing); retained but not
-  used by playback anymore
+- `to_sequence()`: Legacy net rotate-then-slide action list (no timing), used by the tools built on the
+  threaded `Game`
 
 **Bot Implementations:**
 
@@ -199,13 +194,13 @@ All bots inherit from `BaseBot` and implement:
    - Uses weighted evaluation functions (holes, height, lines, bumpiness, etc.)
    - Evaluates all possible moves by simulating end states
    - Weights evolved via GA in `train.py`
-   - Supports parallel evaluation via multiprocessing pool
+   - `parallel=True` only affects the reference path, see Parallel Evaluation
    - Evaluation functions in `evaluate.py`, predefined weights in `defined_weights.py`
    - `fast_eval.py`: bitmask search + v2 scoring used by `Evaluator.best_move()`. The original
      path (`search.py` + `scoring_v2()`) is the reference it is tested against, and still
-     handles `--debug` and `--scoring v1`
+     handles `--debug` on the emulator and `--scoring v1`
    - `rust/src/lib.rs`: port of `fast_eval.py`, used automatically when installed. After editing
-     it, rerun `uv sync --extra fast` and run `cargo fmt && cargo clippy && cargo test` in `rust/`
+     it, rerun the `uv sync` from Dependencies and run `cargo fmt && cargo clippy && cargo test` in `rust/`
 
 2. **RandomBot** (`bot/random_bot/`):
    - Random move selection for baseline comparison
@@ -219,26 +214,32 @@ All bots inherit from `BaseBot` and implement:
 - Process: Initialize population → Evaluate → Select → Crossover/Mutate → Repeat
 - Saves progress in pickle files (can resume with `resume=True`)
 - Evaluation runs multiple games per genome and averages top 1/3 results
-- Evolution logic in `bot/weighted_bot/evolution.py` with tournament selection, crossover, and mutation
+- Evolution logic in `bot/weighted_bot/evolution.py`: the top 20 genomes are the parents, the best two are
+  kept unchanged, and the rest are crossed over from random parents and mutated. A stalled run restarts
+  from its best genomes
 
 ### Recording & Visualization (`tetris/recorder.py`, `visualization/`)
 
 - `tetris/recorder.py`: `GameRecorder` captures per-piece snapshots; `TrainingRecorder` manages recordings across a full GA run
-- `train_with_recording.py`: Drop-in replacement for `train.py` that saves recordings to disk
+- `train_with_recording.py`: Trains on one fixed set of games and saves recordings to disk. It has only some
+  of `train.py`'s flags (no lookahead, seeding or `--max-lines`) and resumes only with `--resume`
 - `visualization/replay_viewer.py`: Side-by-side replay viewer for comparing generations
-- `visualize.py`: Entry point for replay visualization
+- `visualize.py`: Plays the top genomes of a save file as live games, side by side
 
 ```bash
 # Train with recording
 uv run python train_with_recording.py --fitness lines --population 100 --generations 50
 
 # View recordings after training
-uv run python visualize.py ./recordings --evolution --max-gen 50
+uv run python -m visualization.replay_viewer ./recordings --evolution --max-gen 50
+
+# Watch the top genomes of a save file play
+uv run python visualize.py --save-file saves/save_lines.pkl
 ```
 
 ### Validation (`validation/`)
 
-`validation/metrics.py`: Utilities for measuring bot performance outside of training.
+`validation/metrics.py`: Analyzes recorded training runs: progress, convergence, and comparison across generations.
 
 ### Vision System (`vision/`)
 
@@ -247,9 +248,9 @@ uv run python visualize.py ./recordings --evolution --max-gen 50
 - Computer vision for real emulator integration
 - Detects board state, current piece, and next piece from screen captures
 - Works with 256x240 NES resolution
-- Emulator control via `emulator/` package (macOS-specific); the FCEUX backend
-  (`FCEUX_OFFSETS`) is the only supported emulator. (`NESTOPIA_OFFSETS` remains in
-  `vision/detect.py` only for the `vision_debug.py` tool.)
+- Emulator control via `emulator/` package (macOS-specific); FCEUX is the only supported emulator.
+  Pass `FCEUX_OFFSETS` to `Detectorist`: without it, it uses `NESTOPIA_OFFSETS`, which only
+  `vision_debug.py` and the tests need
 
 **Debugging tools:**
 
@@ -267,8 +268,8 @@ Playback is frame-accurate. The bot returns a per-frame action plan and a shared
 frame-stepper (`tetris/frame_player.py::step_piece`) applies it one NES frame at a time,
 advancing gravity in lockstep with the model the placement search assumed. This is what
 lets tucks/spins execute. In-memory playback (`run.py::run_in_memory`) is deterministic
-(no real-time gravity thread); the FCEUX emulator path sends the plan via
-`send_frame_sequence`.
+(no real-time gravity thread). The FCEUX path turns the same plan into a steering target and
+sends it with `send_target` (see Running Bots).
 
 ```python
 bot.update_state(state)
@@ -281,11 +282,12 @@ for locked in step_piece(state, best_move.to_frame_sequence()):
 ```
 
 The legacy threaded `Game` (`game.py`, "threading for continuous play") is still used by
-`train.py`/`train_with_recording.py`/`visualize.py`, but not by `run_in_memory`.
+`train_with_recording.py` and `visualize.py`. `train.py` plays its games with `simulate_game()`, which
+has no threads or sleeps.
 
-### State Cloning for Move Simulation
+### Scoring a Single Move
 
-WeightedBot simulates moves by cloning state:
+`WeightedBot.evaluate_move()` scores one placement on a cloned state, leaving the game state unchanged:
 
 ```python
 test_state = current_state.clone()
@@ -293,24 +295,24 @@ execute_move(test_state, rotations, translation)
 score, _ = evaluator.scoring_func(test_state)
 ```
 
-This allows evaluating all possible moves without affecting game state.
+Choosing a move does not go through it: `Evaluator.best_move()` uses the Rust module or `fast_eval.py`,
+and the reference path uses `search.py`.
 
 ### Parallel Evaluation
 
-WeightedBot uses multiprocessing pool for evaluating moves:
-
-- Pool initialized via `get_pool()` in `evaluation_pool.py`
-- Distributes move evaluation across CPU cores
-- Significant speedup for training and gameplay
+- Training runs one genome per worker process (`--parallel-runners`), in a pool that `GA` creates in
+  `evolution.py`
+- `get_pool()` in `bot/weighted_bot/evaluation_pool.py` is a second pool that scores the moves of one
+  position in parallel. Only the reference path uses it
 
 ### Emulator Integration
 
 With `--emulator` flag, the system:
 
-1. Captures screen from NES emulator
-2. Uses vision system to detect board and pieces
-3. Sends keyboard commands to emulator
-4. Plans next move while current piece is falling (optimization)
+1. Captures the screen from FCEUX
+2. Uses the vision system to detect the board, current piece and preview
+3. Plans the placement when a new piece appears
+4. Sends the steering target to the Lua bridge, which presses the buttons
 
 ### Scoring Versions
 
@@ -326,8 +328,8 @@ Used consistently across training and evaluation for fair comparison.
 ### Adding a New Bot Type
 
 1. Create subclass of `BaseBot` in `bot/your_bot/`
-2. Implement required methods: `update_state()`, `get_best_move()`, `evaluate_move()`
-3. Return `BotMove` objects from `get_best_move()`
+2. Implement `get_best_move()` and `evaluate_move()` (`update_state()` is inherited)
+3. Return `(best_move, time_taken, moves_considered)` from `get_best_move()`, with `best_move` a `BotMove`
 4. Export the class from `bot/__init__.py` (required for `run.py` to import it)
 5. Add to `run.py` bot selection logic in `get_bot()`
 6. Test with `uv run python run.py --bot-model YourBot`
@@ -351,14 +353,15 @@ The `--fitness` flag determines optimization target:
 - `--fitness lines`: Maximize lines cleared (survival)
 - `--fitness score`: Maximize game score (includes level multiplier)
 
-Both use `top_3rd_avg_of()` which runs multiple games and averages top 33% results for robust fitness estimation.
+Both use `GenomeFitness` in `train.py`, which plays several games per genome and averages the best
+`--fitness-fraction` of them (default 0.33), or the worst with `--consistency`.
 
 ### Debugging Bot Decisions
 
-Enable detailed logging with `--debug` and `--stats`:
+Use `--stats` for a line per move. On the emulator, `--debug` adds detailed logging:
 
 ```bash
-uv run python run.py --bot-model WeightedBotLines --stats --debug
+uv run python run.py --emulator --bot-model WeightedBotLines --stats --debug
 ```
 
 This shows:
