@@ -15,6 +15,12 @@ macOS = [
     "mss>=9",
 ]
 
+# Rust move evaluation; needs a Rust toolchain. Without it the Python version is used.
+fast = ["tetris-fast"]
+
+[tool.uv.sources]
+tetris-fast = { path = "rust" }
+
 [dependency-groups]
 dev = [
     "ruff",

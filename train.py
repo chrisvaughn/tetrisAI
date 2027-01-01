@@ -7,6 +7,7 @@ from random import randint
 import numpy as np
 
 from bot import GA, RandomBot, WeightedBot, Weights
+from bot.weighted_bot import fast_eval
 from bot.weighted_bot.defined_weights import by_mode as defined_weights_by_mode
 from tetris import Board, Game, GameState, Piece, frames_per_cell_by_level
 from tetris.game import score_by_number_of_lines_cleared
@@ -74,6 +75,8 @@ def main(args):
     print(f"Scoring: {args.scoring}")
     print(f"Population: {args.population}, Generations: {args.generations}")
     print(f"Genome workers: {genome_workers}")
+    if args.scoring == "v2":
+        print(f"Move evaluation: {fast_eval.engine()}")
     print("-" * 50)
 
     if args.save_file:

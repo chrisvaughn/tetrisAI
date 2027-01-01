@@ -4,7 +4,10 @@ Chooses exactly the same move, score and input sequence as the reference path in
 `Evaluator` (`find_all_placements` + `scoring_v2`), roughly 10x faster. The reference
 path stays as the readable specification, and serves `--debug` and v1 scoring;
 tests/bot/weighted_bot/test_fast_eval.py holds the two equal. Any change to
-`scoring_v2` or to the placement search must be mirrored here.
+`scoring_v2` or to the placement search must be mirrored here and in rust/src/lib.rs.
+
+`best_move` runs the Rust port of this module if it is installed (`uv sync --extra fast`),
+otherwise the Python code below. Both give identical results.
 
 Representation:
 - a row mask has bit c set iff column c is filled
@@ -18,6 +21,11 @@ import numpy as np
 from tetris import Board, GameState, Piece
 
 from .search import PlacementPath, input_period
+
+try:
+    import tetris_fast as _native
+except ImportError:
+    _native = None
 
 ROWS, COLS = Board.rows, Board.columns
 FULL_ROW = (1 << COLS) - 1
@@ -35,6 +43,8 @@ _ANY_X = (1 << (COLS + 2 * _X_OFF)) - 1
 _ROW_TRANSITIONS = [
     ((r ^ (r >> 1)) & (FULL_ROW >> 1)).bit_count() + (not r & 1) + (not r >> (COLS - 1) & 1) for r in range(1 << COLS)
 ]
+
+_COLUMN_BITS = 1 << np.arange(COLS)
 
 # Memo tables, per process. Few distinct entries occur in practice; the cap only guards
 # against unbounded growth in very long training runs.
@@ -376,3 +386,52 @@ def rank_candidates(
         reverse=True,
     )
     return candidates
+
+
+def engine() -> str:
+    """Which implementation `best_move` uses."""
+    return "Python" if _native is None else "Rust"
+
+
+def _native_rank(
+    state: GameState,
+    weights,
+    lookahead: bool,
+    beam_width: Optional[int],
+    burn_danger_height: int,
+    limit: Optional[int] = None,
+) -> Tuple[List[Tuple[float, int, PlacementPath]], int]:
+    """`rank_candidates` in Rust: the first `limit` moves, and how many were considered."""
+    piece, following = state.current_piece, state.next_piece
+    board = state.board.board
+    ranked, considered = _native.rank_moves(
+        ((board != 0) @ _COLUMN_BITS).tolist(),
+        _piece_cells(piece),
+        (piece.current_shape_idx, *piece.zero_based_corner_xy),
+        (_piece_cells(following), following.default_shape_idx) if lookahead and following is not None else None,
+        [getattr(weights, name, 0.0) for name in _WEIGHT_ORDER],
+        weights.move_cost,
+        state.frames_per_cell if state.frames_per_cell > 0 else 1,
+        input_period(state.ms_per_keypress),
+        lookahead,
+        beam_width,
+        burn_danger_height,
+        limit,
+    )
+    moves = [
+        (score, lines, PlacementPath(rot, x, y, tuple(inputs), presses, y - last_input_y))
+        for score, lines, rot, x, y, presses, last_input_y, inputs in ranked
+    ]
+    return moves, considered
+
+
+def best_move(
+    state: GameState, weights, lookahead: bool, beam_width: Optional[int], burn_danger_height: int
+) -> Tuple[float, int, PlacementPath, int]:
+    """(score, lines cleared, placement, moves considered). Raises IndexError if no move exists."""
+    if _native is not None:
+        moves, considered = _native_rank(state, weights, lookahead, beam_width, burn_danger_height, limit=1)
+        return *moves[0], considered
+    candidates = rank_candidates(state, weights, lookahead, beam_width, burn_danger_height)
+    best = candidates[0]
+    return best.score, best.lines, best.lock.to_path(), len(candidates)

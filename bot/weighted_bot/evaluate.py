@@ -4,8 +4,8 @@ from typing import List, Tuple, Union
 
 from tetris import MS_PER_FRAME, GameState, InvalidMove
 
+from . import fast_eval
 from .evaluation_pool import get_pool
-from .fast_eval import rank_candidates
 from .search import PlacementPath, apply_placement, find_all_placements
 
 
@@ -209,7 +209,7 @@ class Evaluator:
         return lines * safety
 
     def scoring_v2(self, state: GameState) -> Tuple[float, dict]:
-        # Mirrored by fast_eval.place_and_score, which must change together with this.
+        # Mirrored by place_and_score in fast_eval.py and rust/src/lib.rs; change all three together.
         holes, depth_weighted = state.count_holes()
         cells, weighted_cells = state.count_cells()
         lines = state.check_full_lines()
@@ -281,11 +281,9 @@ class Evaluator:
         """Same result as `_best_move_reference` for v2 scoring, without `score_parameters`."""
         start = time.time()
         initial = self._initial_state
-        candidates = rank_candidates(
+        score, lines, placement, considered = fast_eval.best_move(
             initial, self._weights, self._lookahead, self._beam_width, self._BURN_DANGER_HEIGHT
         )
-        best = candidates[0]
-        placement = best.lock.to_path()
         end_state = initial.clone()
         apply_placement(end_state, placement)
         end_state.check_full_lines()
@@ -293,15 +291,15 @@ class Evaluator:
         move = Move(
             (placement.rot - piece.current_shape_idx) % len(piece.shapes),
             placement.x - piece.zero_based_corner_xy[0],
-            best.score,
+            score,
             {},
             None,
-            best.lines,
+            lines,
             end_state,
             placement.soft_drop_rows,
             placement.inputs,
         )
-        return move, time.time() - start, len(candidates)
+        return move, time.time() - start, considered
 
     def _best_move_reference(self, debug=False) -> Tuple[Move, float, int]:
         start = time.time()

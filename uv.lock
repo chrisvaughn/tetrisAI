@@ -247,6 +247,11 @@ wheels = [
 ]
 
 [[package]]
+name = "tetris-fast"
+version = "0.1.0"
+source = { directory = "rust" }
+
+[[package]]
 name = "tetrisai"
 version = "0.1.0"
 source = { virtual = "." }
@@ -257,6 +262,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+fast = [
+    { name = "tetris-fast" },
+]
 macos = [
     { name = "mss" },
     { name = "pyobjc-framework-quartz" },
@@ -276,8 +284,9 @@ requires-dist = [
     { name = "opencv-python", specifier = ">=4" },
     { name = "progressbar", specifier = ">=2.5" },
     { name = "pyobjc-framework-quartz", marker = "extra == 'macos'", specifier = ">=10" },
+    { name = "tetris-fast", marker = "extra == 'fast'", directory = "rust" },
 ]
-provides-extras = ["macos"]
+provides-extras = ["macos", "fast"]
 
 [package.metadata.requires-dev]
 dev = [
