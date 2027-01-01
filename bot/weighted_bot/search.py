@@ -15,11 +15,17 @@ from tetris.constants import MS_PER_FRAME
 from tetris.state import GameState
 
 ACTIONS = ("move_left", "move_right", "rot_cw", "rot_ccw")
+SPAWN_Y = -2  # corner row where a piece appears
 
 
 def input_period(ms_per_keypress: float) -> int:
     """Number of frames between input opportunities, derived from keypress timing."""
     return max(1, round(ms_per_keypress / MS_PER_FRAME))
+
+
+def first_press_frame(reaction_frames: int, frames_per_cell: int, y: int) -> int:
+    """Frames until the first input for a piece at row `y`, which may have been falling for a while."""
+    return max(0, reaction_frames - frames_per_cell * (y - SPAWN_Y))
 
 
 @dataclass(frozen=True)
@@ -28,7 +34,7 @@ class SearchNode:
     x: int
     y: int
     gravity_ctr: int  # frames since last gravity-forced move_down, 0..frames_per_cell-1
-    input_ctr: int  # frames since last input opportunity, 0..input_period-1
+    input_ctr: int  # frames since last input opportunity, 0..input_period-1; negative before the first one
 
 
 @dataclass(frozen=True)
@@ -82,7 +88,9 @@ def find_all_placements(state: GameState) -> List[PlacementPath]:
     start_rot = piece.current_shape_idx
     start_x, start_y = piece.zero_based_corner_xy
 
-    start = SearchNode(start_rot, start_x, start_y, 0, 0)
+    start = SearchNode(
+        start_rot, start_x, start_y, 0, -first_press_frame(state.reaction_frames, frames_per_cell, start_y)
+    )
     queue = deque([(start, (), start_y)])
     visited = {start}
     locked = {}
@@ -105,7 +113,7 @@ def find_all_placements(state: GameState) -> List[PlacementPath]:
                 new_rot, new_x, new_y = result
                 new_last_input_y = new_y
 
-            new_input_ctr = (node.input_ctr + 1) % ip
+            new_input_ctr = node.input_ctr + 1 if node.input_ctr < 0 else (node.input_ctr + 1) % ip
             new_gravity_ctr = node.gravity_ctr + 1
 
             if new_gravity_ctr == frames_per_cell:

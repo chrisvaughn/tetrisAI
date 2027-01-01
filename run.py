@@ -14,7 +14,7 @@ from bot import RandomBot, WeightedBot, by_mode, get_pool, shutdown_pool
 from bot.weighted_bot import fast_eval
 from emulator.nes_targeting import target_for
 from tetris import Board, GameState, Tetrominoes, frames_per_cell_by_level
-from tetris.constants import MS_PER_FRAME
+from tetris.constants import MS_PER_FRAME, REACTION_FRAMES_FCEUX
 from tetris.frame_player import step_piece
 from tetris.game import score_by_number_of_lines_cleared
 from vision import FCEUX_OFFSETS, Detectorist
@@ -260,6 +260,7 @@ def _run_with_emulator(args, bot, emulator):
     gs = GameState(args.seed)
     level = args.level
     gs.frames_per_cell = frames_per_cell_by_level.get(level, 1)
+    gs.reaction_frames = REACTION_FRAMES_FCEUX
     detector = Detectorist(FCEUX_OFFSETS)
 
     expected_state: Union[GameState, None] = None
@@ -326,8 +327,8 @@ def _run_with_emulator(args, bot, emulator):
                 print(f"Level {level}")
             # Only needed here: the preview changes when a new piece appears.
             gs.next_piece = detector.detect_next_piece()
-            # Plan from the current detected state; the closed-loop bridge steers reactively,
-            # so a few frames of planning latency is fine (it adjusts every frame).
+            # Plan from the current detected state. The search leaves out placements that can only be
+            # reached by pressing before the target arrives (gs.reaction_frames).
             bot.update_state(gs)
             best_move, time_taken, moves_considered = bot.get_best_move(args.debug)
 

@@ -80,6 +80,7 @@ local RAM_NEXT = 0x00BF -- next-piece id (changes when a piece locks)
 local RAM_LEVEL = 0x0064 -- level number (raw byte, not BCD)
 local PLAY_CONTROLLABLE = 1 -- $0048 value while the piece is falling/controllable
 local MOVE_PERIOD = 1 -- release frames between taps (press 1 + release 1 = 1 move / 2 frames)
+local prev_play = PLAY_CONTROLLABLE -- previous frame's play state, for spawn detection
 local prev_py = 99 -- previous frame's pivot row, for spawn (py-reset) detection
 
 local pending_oid = nil -- buffered target orientation
@@ -298,6 +299,14 @@ local function steer_decide()
         steering = false
     end
     prev_py = py
+
+    -- Python sees a piece only after it appears, so a target that is already waiting then was
+    -- meant for the previous piece, which landed before it arrived.
+    if controllable and prev_play ~= PLAY_CONTROLLABLE then
+        steering = false
+        pending_set = false
+    end
+    prev_play = play
 
     if controllable then
         -- Adopt a buffered target when a controllable piece appears and we aren't steering one.

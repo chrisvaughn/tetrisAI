@@ -21,7 +21,7 @@ import numpy as np
 from tetris import Board, GameState, Piece
 from tetris.nes_rng import ODDS_AFTER
 
-from .search import PlacementPath, input_period
+from .search import SPAWN_Y, PlacementPath, first_press_frame, input_period
 
 try:
     import tetris_fast as _native
@@ -32,8 +32,8 @@ ROWS, COLS = Board.rows, Board.columns
 FULL_ROW = (1 << COLS) - 1
 SPAWN_COLS = 0b1111000  # columns 3-6, see Board.spawn_zone_filled
 
-# Spawn corner of a piece at set_position(6, 1), 0-based.
-SPAWN_X, SPAWN_Y = 3, -2
+# Spawn corner column of a piece at set_position(6, 1), 0-based; its row is search.SPAWN_Y.
+SPAWN_X = 3
 
 # In the search, x positions are bits too. Pieces can hang up to 2 columns past the left
 # wall (empty shape columns), so x is offset to keep bit indices positive.
@@ -278,7 +278,16 @@ def place_and_score(
     return score, lines, BitBoard(rows, cols, info, transitions)
 
 
-def find_locks(rows: List[int], cells: list, rot: int, x: int, y: int, frames_per_cell: int, period: int) -> List[Lock]:
+def find_locks(
+    rows: List[int],
+    cells: list,
+    rot: int,
+    x: int,
+    y: int,
+    frames_per_cell: int,
+    period: int,
+    reaction_frames: int = 0,
+) -> List[Lock]:
     """Every reachable lock position, in the order `find_all_placements` returns them.
 
     The fall rate is fixed, so the frame number alone determines y and both the gravity and
@@ -302,9 +311,10 @@ def find_locks(rows: List[int], cells: list, rot: int, x: int, y: int, frames_pe
     layer = [(rot, x + _X_OFF, None, 0, y)]  # (rot, x, node, presses, last_input_y)
     fit = fits(y)
     frame = 0
+    first_press = first_press_frame(reaction_frames, frames_per_cell, y)
     locks = []
     while layer:
-        if frame % period == 0:
+        if frame >= first_press and (frame - first_press) % period == 0:
             expanded = []
             seen = [0] * n_rot
             for entry in layer:
@@ -370,7 +380,7 @@ def rank_candidates(
 
     def placements(on: BitBoard, cells: list, rot: int, x: int, y: int) -> List[Candidate]:
         moves = []
-        for lock in find_locks(on.rows, cells, rot, x, y, frames_per_cell, period):
+        for lock in find_locks(on.rows, cells, rot, x, y, frames_per_cell, period, state.reaction_frames):
             score, lines, after = place_and_score(on, cells[lock.rot], lock.x, lock.y, values, burn_danger_height)
             moves.append(Candidate(score + move_cost * lock.presses, lines, after, lock))
         return moves
@@ -472,6 +482,7 @@ def _native_rank(
         burn_danger_height,
         unseen,
         limit,
+        state.reaction_frames,
     )
     moves = [
         (score, lines, PlacementPath(rot, x, y, tuple(inputs), presses, y - last_input_y))
