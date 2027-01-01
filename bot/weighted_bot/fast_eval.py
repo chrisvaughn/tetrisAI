@@ -19,6 +19,7 @@ from typing import List, NamedTuple, Optional, Tuple
 import numpy as np
 
 from tetris import Board, GameState, Piece
+from tetris.nes_rng import ODDS_AFTER
 
 from .search import PlacementPath, input_period
 
@@ -68,7 +69,13 @@ _WEIGHT_ORDER = (
     "total_weighted_cells",
     "right_well",
     "burn",
+    "tetris",
 )
+
+# Evaluator._TETRIS_VALUE, _UNSEEN_BEAM and _UNSEEN_WIDTH.
+TETRIS_VALUE = 20
+UNSEEN_BEAM = 5
+UNSEEN_WIDTH = 3
 
 
 class BitBoard(NamedTuple):
@@ -249,6 +256,7 @@ def place_and_score(
         weighted_cells,
         right_well,
         _burn(lines, height, burn_danger_height),
+        TETRIS_VALUE if lines == 4 else 0,
     )
     score = 0
     for weight, value in zip(weights, values):
@@ -340,7 +348,12 @@ def _spawn_blocked(rows: List[int], cells: list) -> bool:
 
 
 def rank_candidates(
-    state: GameState, weights, lookahead: bool, beam_width: Optional[int], burn_danger_height: int
+    state: GameState,
+    weights,
+    lookahead: bool,
+    beam_width: Optional[int],
+    burn_danger_height: int,
+    unseen_piece: bool = False,
 ) -> List[Candidate]:
     """All considered moves for the current piece, best first (empty if it cannot lock anywhere)."""
     values = tuple(getattr(weights, name, 0.0) for name in _WEIGHT_ORDER)
@@ -355,48 +368,72 @@ def rank_candidates(
     start_x, start_y = piece.zero_based_corner_xy
     board = from_array(state.board.board)
 
-    candidates = []
-    for lock in find_locks(board.rows, cells, start_rot, start_x, start_y, frames_per_cell, period):
-        score, lines, after = place_and_score(board, cells[lock.rot], lock.x, lock.y, values, burn_danger_height)
-        candidates.append(Candidate(score + move_cost * lock.presses, lines, after, lock))
+    def placements(on: BitBoard, cells: list, rot: int, x: int, y: int) -> List[Candidate]:
+        moves = []
+        for lock in find_locks(on.rows, cells, rot, x, y, frames_per_cell, period):
+            score, lines, after = place_and_score(on, cells[lock.rot], lock.x, lock.y, values, burn_danger_height)
+            moves.append(Candidate(score + move_cost * lock.presses, lines, after, lock))
+        return moves
+
+    def spawned(on: BitBoard, cells: list, rot: int) -> List[Candidate]:
+        """Every placement of a piece from the spawn position, none if it has no room to appear."""
+        return [] if _spawn_blocked(on.rows, cells[rot]) else placements(on, cells, rot, SPAWN_X, SPAWN_Y)
+
+    def events(c: Candidate) -> float:
+        """Terms the board after the move no longer shows, see Evaluator._event_score."""
+        height = ROWS - min(peak for peak, *_ in c.board.info)
+        return (
+            weight_of["lines"] * c.lines
+            + weight_of["burn"] * _burn(c.lines, height, burn_danger_height)
+            + weight_of["tetris"] * (TETRIS_VALUE if c.lines == 4 else 0)
+            + move_cost * c.lock.presses
+        )
+
+    candidates = placements(board, cells, start_rot, start_x, start_y)
 
     if lookahead:
         candidates.sort(key=lambda c: c.score, reverse=True)
         if beam_width:
             candidates = candidates[:beam_width]
-        following = state.next_piece
-        if following is not None:
-            next_cells = _piece_cells(following)
-            next_rot = following.default_shape_idx
+        if state.next_piece is not None:
+            next_cells, next_rot = _piece_cells(state.next_piece), state.next_piece.default_shape_idx
             for i, candidate in enumerate(candidates):
-                after = candidate.board
-                if _spawn_blocked(after.rows, next_cells[next_rot]):
-                    continue  # game over: keep the first-level score
-                scores = [
-                    place_and_score(after, next_cells[lock.rot], lock.x, lock.y, values, burn_danger_height)[0]
-                    + move_cost * lock.presses
-                    for lock in find_locks(after.rows, next_cells, next_rot, SPAWN_X, SPAWN_Y, frames_per_cell, period)
-                ]
-                if scores:
-                    # Terms the final board no longer shows, see Evaluator._event_score.
-                    height = ROWS - min(peak for peak, *_ in after.info)
-                    events = (
-                        weight_of["lines"] * candidate.lines
-                        + weight_of["burn"] * _burn(candidate.lines, height, burn_danger_height)
-                        + move_cost * candidate.lock.presses
-                    )
-                    candidates[i] = candidate._replace(score=events + max(scores))
+                scores = [c.score for c in spawned(candidate.board, next_cells, next_rot)]
+                if scores:  # else game over: keep the first-level score
+                    candidates[i] = candidate._replace(score=events(candidate) + max(scores))
 
-    candidates.sort(
-        key=lambda c: (
+    def preference(c: Candidate):
+        return (
             1 if c.lines == 4 else 0,
             c.score,
             c.lines,
             -abs(c.lock.x - start_x),
             -((c.lock.rot - start_rot) % len(cells)),
-        ),
-        reverse=True,
-    )
+        )
+
+    candidates.sort(key=preference, reverse=True)
+
+    if unseen_piece and state.next_piece is not None:
+        possible = [(_piece_cells(p), p.default_shape_idx, chance) for p, chance in ODDS_AFTER[state.next_piece.name]]
+
+        def with_unseen(c: Candidate) -> float:
+            """See Evaluator._unseen_piece_score."""
+            seconds = spawned(c.board, next_cells, next_rot)
+            seconds.sort(key=lambda s: s.score, reverse=True)
+            if not seconds:
+                return c.score
+            totals = []
+            for second in seconds[:UNSEEN_WIDTH]:
+                second_events = events(second)
+                mean = 0.0
+                for third_cells, third_rot, chance in possible:
+                    thirds = spawned(second.board, third_cells, third_rot)
+                    mean += chance * max((t.score for t in thirds), default=second.score - second_events)
+                totals.append(second_events + mean)
+            return events(c) + max(totals)
+
+        candidates = [c._replace(score=with_unseen(c)) for c in candidates[:UNSEEN_BEAM]]
+        candidates.sort(key=preference, reverse=True)
     return candidates
 
 
@@ -411,11 +448,16 @@ def _native_rank(
     lookahead: bool,
     beam_width: Optional[int],
     burn_danger_height: int,
+    unseen_piece: bool = False,
     limit: Optional[int] = None,
 ) -> Tuple[List[Tuple[float, int, PlacementPath]], int]:
     """`rank_candidates` in Rust: the first `limit` moves, and how many were considered."""
     piece, following = state.current_piece, state.next_piece
     board = state.board.board
+    unseen = None
+    if unseen_piece and following is not None:
+        possible = ODDS_AFTER[following.name]
+        unseen = ([(_piece_cells(p), p.default_shape_idx, chance) for p, chance in possible], UNSEEN_BEAM, UNSEEN_WIDTH)
     ranked, considered = _native.rank_moves(
         ((board != 0) @ _COLUMN_BITS).tolist(),
         _piece_cells(piece),
@@ -428,6 +470,7 @@ def _native_rank(
         lookahead,
         beam_width,
         burn_danger_height,
+        unseen,
         limit,
     )
     moves = [
@@ -438,12 +481,18 @@ def _native_rank(
 
 
 def best_move(
-    state: GameState, weights, lookahead: bool, beam_width: Optional[int], burn_danger_height: int
+    state: GameState,
+    weights,
+    lookahead: bool,
+    beam_width: Optional[int],
+    burn_danger_height: int,
+    unseen_piece: bool = False,
 ) -> Tuple[float, int, PlacementPath, int]:
     """(score, lines cleared, placement, moves considered). Raises IndexError if no move exists."""
+    args = (state, weights, lookahead or unseen_piece, beam_width, burn_danger_height, unseen_piece)
     if _native is not None:
-        moves, considered = _native_rank(state, weights, lookahead, beam_width, burn_danger_height, limit=1)
+        moves, considered = _native_rank(*args, limit=1)
         return *moves[0], considered
-    candidates = rank_candidates(state, weights, lookahead, beam_width, burn_danger_height)
+    candidates = rank_candidates(*args)
     best = candidates[0]
     return best.score, best.lines, best.lock.to_path(), len(candidates)

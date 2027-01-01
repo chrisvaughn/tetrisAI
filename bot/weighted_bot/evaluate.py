@@ -2,7 +2,8 @@ import time
 from dataclasses import dataclass, field
 from typing import List, Tuple, Union
 
-from tetris import MS_PER_FRAME, GameState, InvalidMove
+from tetris import MS_PER_FRAME, GameState, InvalidMove, Piece
+from tetris.nes_rng import ODDS_AFTER
 
 from . import fast_eval
 from .evaluation_pool import get_pool
@@ -26,6 +27,7 @@ class Weights:
     row_transitions: float = 0
     right_well: float = 0
     burn: float = 0
+    tetris: float = 0
     move_cost: float = 0
 
 
@@ -117,11 +119,14 @@ class Evaluator:
         scoring: str = "v1",
         lookahead: bool = False,
         beam_width: int = None,
+        unseen_piece: bool = False,
     ):
+        """`unseen_piece` also averages over the piece after the next one, and implies `lookahead`."""
         self._initial_state = state
         self._weights = weights
         self.parallel = parallel
-        self._lookahead = lookahead
+        self._lookahead = lookahead or unseen_piece
+        self._unseen_piece = unseen_piece
         self._beam_width = beam_width
         self._scoring = scoring
         if scoring == "v1":
@@ -192,6 +197,15 @@ class Evaluator:
     # droughts rather than survival-clear. 10 gives ~10 rows of headroom to recover.
     _BURN_DANGER_HEIGHT = 10
 
+    # Feature value of a tetris. Evolved weights start in -1..1 and move in steps of up to 0.4,
+    # while useful tetris bonuses are 15 points or more.
+    _TETRIS_VALUE = 20
+
+    # With unseen_piece: how many of the best moves are judged by averaging over the unseen piece,
+    # and how many placements of the next piece are tried for each.
+    _UNSEEN_BEAM = 5
+    _UNSEEN_WIDTH = 3
+
     @staticmethod
     def _burn_value(lines: int, state: GameState) -> float:
         """Magnitude of a "burn": clearing 1-3 lines instead of saving the well for a
@@ -228,6 +242,7 @@ class Evaluator:
             "total_weighted_cells": weighted_cells,
             "right_well": state.right_well(),
             "burn": self._burn_value(lines, state),
+            "tetris": self._TETRIS_VALUE if lines == 4 else 0,
         }
         score = 0
         for k in values.keys():
@@ -254,6 +269,7 @@ class Evaluator:
         return (
             self._weights.lines * values["lines"]
             + getattr(self._weights, "burn", 0.0) * values.get("burn", 0.0)
+            + getattr(self._weights, "tetris", 0.0) * values.get("tetris", 0.0)
             + self._weights.move_cost * values["move_cost"]
         )
 
@@ -284,6 +300,38 @@ class Evaluator:
                 best = score2
         return self._event_score(move) + best if best > float("-inf") else move.score
 
+    def _spawned_moves(self, state: GameState, piece: Piece) -> List[Move]:
+        """Every placement of `piece` on the board of `state`, none if it has no room to appear."""
+        if state.check_game_over(piece):
+            return []
+        state = state.clone()
+        state.current_piece = piece.clone()
+        state.current_piece.set_position(6, 1)
+        state.current_piece.current_shape_idx = piece.default_shape_idx
+        return Evaluator(state, self._weights, parallel=False, scoring=self._scoring).evaluate_all_moves()
+
+    def _unseen_piece_score(self, move: Move) -> float:
+        """Score of `move`, the next piece, and the average over what may follow.
+
+        The piece after the next is unknown, so each possibility is placed as well as it can be
+        and weighted by its chance. Events of the first two moves are added, as in
+        _best_lookahead_score.
+        """
+        following = move.end_state.next_piece
+        seconds = sorted(self._spawned_moves(move.end_state, following), key=lambda m: m.score, reverse=True)
+        if not seconds:
+            return move.score
+        values = []
+        for second in seconds[: self._UNSEEN_WIDTH]:
+            events = self._event_score(second)
+            mean = 0.0
+            for piece, chance in ODDS_AFTER[following.name]:
+                thirds = self._spawned_moves(second.end_state, piece)
+                # Without room for the piece, the board stays as it is.
+                mean += chance * max((m.score for m in thirds), default=second.score - events)
+            values.append(events + mean)
+        return self._event_score(move) + max(values)
+
     def best_move(self, debug=False) -> Tuple[Move, float, int]:
         # Debug output needs the per-feature values, which only the reference path records.
         if self._scoring == "v2" and not debug:
@@ -295,7 +343,7 @@ class Evaluator:
         start = time.time()
         initial = self._initial_state
         score, lines, placement, considered = fast_eval.best_move(
-            initial, self._weights, self._lookahead, self._beam_width, self._BURN_DANGER_HEIGHT
+            initial, self._weights, self._lookahead, self._beam_width, self._BURN_DANGER_HEIGHT, self._unseen_piece
         )
         end_state = initial.clone()
         apply_placement(end_state, placement)
@@ -325,17 +373,21 @@ class Evaluator:
                 move.score = self._best_lookahead_score(move)
             candidates = beam
 
-        all_moves = sorted(
-            candidates,
-            key=lambda x: (
+        def preference(x: Move):
+            return (
                 1 if x.lines_completed == 4 else 0,
                 x.score,
                 x.lines_completed,
                 -abs(x.translation),
                 -x.rotations,
-            ),
-            reverse=True,
-        )
+            )
+
+        all_moves = sorted(candidates, key=preference, reverse=True)
+        if self._unseen_piece and self._initial_state.next_piece is not None:
+            all_moves = all_moves[: self._UNSEEN_BEAM]
+            for move in all_moves:
+                move.score = self._unseen_piece_score(move)
+            all_moves.sort(key=preference, reverse=True)
         if debug:
             print(all_moves)
         best_move = all_moves[0]

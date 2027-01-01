@@ -75,6 +75,8 @@ uv run python run.py --bot-model WeightedBotScore --save-file saves/save_score.p
 - `--debug`: Enable detailed debug logging
 - `--lookahead`: Evaluate next piece for each candidate move (uses `lines_lookahead` weights by default)
 - `--beam-width <int>`: Limit lookahead to top-N level-1 candidates (default: all)
+- `--unseen-piece`: Also average over the piece after the next one, which the bot cannot see, weighted by
+  its NES odds (implies `--lookahead`). Much stronger, about 5x slower. Use it with weights trained with it
 - `--scoring <v1|v2>`: Scoring system version (default: v2)
 
 ### Training Bots
@@ -90,6 +92,9 @@ uv run python train.py --fitness score --population 100 --generations 50 --save-
 
 # Train with lookahead (slower but stronger)
 uv run python train.py --fitness lines --lookahead --beam-width 10
+
+# Strongest: also average over the unseen piece after the next
+uv run python train.py --fitness score --beam-width 10 --unseen-piece
 
 # Control parallelism
 uv run python train.py --parallel-runners 8

@@ -2,8 +2,10 @@ import json
 from collections import Counter
 from pathlib import Path
 
+import pytest
+
 from tetris import Board, GameState
-from tetris.nes_rng import SPAWN_IDS, SPAWN_ORDER, draw, generate_piece_list, step
+from tetris.nes_rng import ODDS_AFTER, SPAWN_IDS, SPAWN_ORDER, draw, generate_piece_list, step
 
 LOG = Path(__file__).parents[2] / "fceux" / "tetris_log.jsonl"
 
@@ -78,3 +80,15 @@ def test_drawing_from_a_clone_leaves_the_original_alone():
     clone = state.clone()
     ahead = [clone.select_next_piece().name for _ in range(10)]
     assert [state.select_next_piece().name for _ in range(10)] == ahead
+
+
+def test_odds_after_match_generated_pieces():
+    counts = Counter()
+    for seed in range(100):
+        pieces = names(1000, seed)
+        counts.update(zip(pieces, pieces[1:]))
+    for previous, following in ODDS_AFTER.items():
+        assert sum(chance for _, chance in following) == 1
+        total = sum(counts[previous, piece.name] for piece, _ in following)
+        for piece, chance in following:
+            assert counts[previous, piece.name] / total == pytest.approx(chance, abs=0.015)

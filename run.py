@@ -20,7 +20,9 @@ from vision import FCEUX_OFFSETS, Detectorist
 from visualization import LiveViewer
 
 
-def get_bot(bot_model, save_file=None, save_gen=None, lookahead=False, beam_width=None, scoring="v2"):
+def get_bot(
+    bot_model, save_file=None, save_gen=None, lookahead=False, beam_width=None, scoring="v2", unseen_piece=False
+):
     """Create a bot instance based on the bot-model argument"""
     if bot_model == "Random":
         return RandomBot("RandomBot")
@@ -28,12 +30,22 @@ def get_bot(bot_model, save_file=None, save_gen=None, lookahead=False, beam_widt
         mode = "lines_lookahead" if (lookahead and not save_file) else "lines"
         weights = get_weights_from_save(mode, save_file, save_gen)
         return WeightedBot(
-            weights, name="WeightedBotLines", lookahead=lookahead, beam_width=beam_width, scoring=scoring
+            weights,
+            name="WeightedBotLines",
+            lookahead=lookahead,
+            beam_width=beam_width,
+            scoring=scoring,
+            unseen_piece=unseen_piece,
         )
     elif bot_model == "WeightedBotScore":
         weights = get_weights_from_save("score", save_file, save_gen)
         return WeightedBot(
-            weights, name="WeightedBotScore", lookahead=lookahead, beam_width=beam_width, scoring=scoring
+            weights,
+            name="WeightedBotScore",
+            lookahead=lookahead,
+            beam_width=beam_width,
+            scoring=scoring,
+            unseen_piece=unseen_piece,
         )
     else:
         raise ValueError(f"Unknown bot model: {bot_model}")
@@ -121,7 +133,15 @@ def print_final_stats(lines: int, piece_stats: Counter, combos: Counter):
 def main(args):
     # init evaluation pool
     get_pool()
-    bot = get_bot(args.bot_model, args.save_file, args.save_gen, args.lookahead, args.beam_width, args.scoring)
+    bot = get_bot(
+        args.bot_model,
+        args.save_file,
+        args.save_gen,
+        args.lookahead or args.unseen_piece,
+        args.beam_width,
+        args.scoring,
+        args.unseen_piece,
+    )
     print(f"Using bot: {bot.name}")
     print(f"Bot stats: {bot.get_stats()}")
     if args.emulator:
@@ -419,6 +439,13 @@ if __name__ == "__main__":
     parser.add_argument("--scoring", choices=["v1", "v2"], default="v2")
     parser.add_argument(
         "--lookahead", action="store_true", default=False, help="evaluate next piece for each candidate move"
+    )
+    parser.add_argument(
+        "--unseen-piece",
+        dest="unseen_piece",
+        action="store_true",
+        default=False,
+        help="also average over the unseen piece after the next, weighted by its NES odds (implies --lookahead)",
     )
     parser.add_argument(
         "--beam-width",

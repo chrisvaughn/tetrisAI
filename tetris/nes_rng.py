@@ -43,6 +43,25 @@ def draw(value: int, count: int, previous: Optional[int]) -> Tuple[int, int]:
     return (((value >> 8) & 7) + previous_id) % 7, value
 
 
+def _odds_after(previous: int) -> list:
+    """Chance of each piece (in SPAWN_ORDER) after `previous`, for uniformly random LFSR bits."""
+    in_64 = [0] * len(SPAWN_ORDER)
+    for first in range(8):
+        if first != 7 and first != previous:
+            in_64[first] += 8
+        else:
+            for second in range(8):
+                in_64[(second + SPAWN_IDS[previous]) % 7] += 1
+    return [n / 64 for n in in_64]
+
+
+# What a player can know about the piece after a visible one: each candidate and its chance.
+ODDS_AFTER = {
+    name: tuple((_PIECES[piece], chance) for piece, chance in zip(SPAWN_ORDER, _odds_after(i)))
+    for i, name in enumerate(SPAWN_ORDER)
+}
+
+
 def _next_random(x: int) -> int:
     """32-bit linear congruential generator, used only for seeding and frame gaps."""
     return (x * 1664525 + 1013904223) & 0xFFFFFFFF
