@@ -10,6 +10,7 @@ from bot.weighted_bot.defined_weights import by_mode
 from bot.weighted_bot.evaluate import Evaluator, Weights
 from bot.weighted_bot.search import find_all_placements, input_period
 from tetris import Board, GameState, Tetrominoes
+from tetris.nes_rng import ODDS_AFTER
 
 needs_rust = pytest.mark.skipif(fast_eval._native is None, reason="Rust module not installed (uv sync --extra fast)")
 
@@ -65,8 +66,16 @@ def random_weights(rng):
     return Weights(**{name: rng.uniform(-1.5, 1.5) for name in Weights().__dict__})
 
 
-def evaluator(state, weights, lookahead=False, beam_width=None):
-    return Evaluator(state, weights, parallel=False, scoring="v2", lookahead=lookahead, beam_width=beam_width)
+def evaluator(state, weights, lookahead=False, beam_width=None, unseen_piece=False):
+    return Evaluator(
+        state,
+        weights,
+        parallel=False,
+        scoring="v2",
+        lookahead=lookahead,
+        beam_width=beam_width,
+        unseen_piece=unseen_piece,
+    )
 
 
 def assert_same_move(ev):
@@ -142,6 +151,75 @@ def test_lookahead_counts_what_the_first_move_did(engine):
     assert move.score == 1
     move = assert_same_move(evaluator(state, Weights(move_cost=-1.0), lookahead=True))
     assert (move.input_sequence.count("noop"), move.score) == (len(move.input_sequence), 0)
+
+
+def crowded_board(rng):
+    """Stack up to the top rows, where some pieces no longer have room to appear."""
+    board = np.zeros((20, 10), dtype=int)
+    for c in range(10):
+        board[rng.randint(2, 6) :, c] = 1
+    for r in range(20):
+        board[r, rng.randrange(10)] = 0
+    return board
+
+
+@pytest.mark.parametrize("make_board", [random_board, near_clear_board, crowded_board])
+def test_unseen_piece_matches_reference(monkeypatch, make_board):
+    rng = random.Random(8)
+    room = []  # whether each piece considered after the current one had room to appear
+    spawned_moves = Evaluator._spawned_moves
+    monkeypatch.setattr(
+        Evaluator, "_spawned_moves", lambda *args: room.append(bool(moves := spawned_moves(*args))) or moves
+    )
+    for _ in range(10):
+        state = make_state(make_board(rng), rng.choice(Tetrominoes), rng.choice(Tetrominoes))
+        ev = evaluator(state, random_weights(rng), beam_width=rng.choice([None, 3, 10]), unseen_piece=True)
+        if not ev.evaluate_all_moves():
+            continue
+        expected, _, count = ev._best_move_reference()
+        for native in {None, fast_eval._native}:
+            with pytest.MonkeyPatch.context() as m:
+                m.setattr(fast_eval, "_native", native)
+                actual, _, actual_count = ev._best_move_fast()
+            assert (actual.score, actual.input_sequence) == (expected.score, expected.input_sequence)
+            assert actual_count == count
+    assert room.count(True) > 100
+    if make_board is crowded_board:
+        assert room.count(False) > 20  # the fixture really exercises pieces without room
+
+
+def test_unseen_piece_settings_are_the_same_everywhere():
+    assert (fast_eval.UNSEEN_BEAM, fast_eval.UNSEEN_WIDTH) == (Evaluator._UNSEEN_BEAM, Evaluator._UNSEEN_WIDTH)
+    assert fast_eval.TETRIS_VALUE == Evaluator._TETRIS_VALUE
+
+
+def test_unseen_piece_without_next_piece_is_plain_scoring(engine):
+    rng = random.Random(9)
+    for piece in Tetrominoes:
+        state, weights = make_state(near_clear_board(rng), piece), random_weights(rng)
+        plain = evaluator(state, weights)._best_move_fast()[0]
+        move = assert_same_move(evaluator(state, weights, unseen_piece=True))
+        assert (move.score, move.input_sequence) == (plain.score, plain.input_sequence)
+
+
+def test_unseen_piece_is_averaged_by_its_chance(engine):
+    """Four rows lack only the right column, and the two known pieces are O: an I is worth a tetris."""
+    board = np.zeros((20, 10), dtype=int)
+    board[16:, :9] = 1
+    o_piece = next(p for p in Tetrominoes if p.name == "o")
+    ev = evaluator(make_state(board, o_piece, o_piece), Weights(tetris=1.0), unseen_piece=True)
+    move, _, _ = ev._best_move_fast()
+    chance = next(chance for piece, chance in ODDS_AFTER["o"] if piece.name == "i")
+    assert move.score == chance * Evaluator._TETRIS_VALUE
+
+
+def test_tetris_weight_counts_for_every_piece(engine):
+    board = np.zeros((20, 10), dtype=int)
+    board[16:, :9] = 1
+    i_piece, o_piece = (next(p for p in Tetrominoes if p.name == name) for name in "io")
+    for first, second in ((i_piece, o_piece), (o_piece, i_piece)):
+        ev = evaluator(make_state(board, first, second), Weights(tetris=0.5), lookahead=True)
+        assert assert_same_move(ev).score == 0.5 * Evaluator._TETRIS_VALUE
 
 
 def test_lookahead_without_next_piece_matches_reference(engine):
@@ -221,7 +299,8 @@ def test_rust_ranks_every_move_like_python(make_board, lookahead):
             frames_per_cell=rng.choice([1, 2, 3, 5, 48]),
         )
         state.ms_per_keypress = rng.choice([17.0, 33.0, 44.0, 80.0])
-        args = (state, random_weights(rng), lookahead, rng.choice([None, 3, 10]), rng.choice([10, 14]))
+        unseen_piece = lookahead and rng.random() < 0.3
+        args = (state, random_weights(rng), lookahead, rng.choice([None, 3, 10]), rng.choice([10, 14]), unseen_piece)
         expected = fast_eval.rank_candidates(*args)
         actual, considered = fast_eval._native_rank(*args)
         assert actual == [(c.score, c.lines, c.lock.to_path()) for c in expected]

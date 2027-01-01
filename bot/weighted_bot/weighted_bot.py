@@ -21,6 +21,7 @@ class WeightedBot(BaseBot):
         name: str = "WeightedBot",
         lookahead: bool = False,
         beam_width: int = None,
+        unseen_piece: bool = False,
     ):
         super().__init__(name)
         self.weights = weights
@@ -28,6 +29,7 @@ class WeightedBot(BaseBot):
         self.scoring = scoring
         self.lookahead = lookahead
         self.beam_width = beam_width
+        self.unseen_piece = unseen_piece
         self._evaluator: Optional[Evaluator] = None
 
     def update_state(self, state: GameState):
@@ -35,7 +37,7 @@ class WeightedBot(BaseBot):
         super().update_state(state)
         if self._evaluator is None:
             self._evaluator = Evaluator(
-                state, self.weights, self.parallel, self.scoring, self.lookahead, self.beam_width
+                state, self.weights, self.parallel, self.scoring, self.lookahead, self.beam_width, self.unseen_piece
             )
         else:
             self._evaluator.update_state(state)
@@ -45,7 +47,13 @@ class WeightedBot(BaseBot):
         super().update_from_detection(board, current_piece, next_piece)
         if self._evaluator is None:
             self._evaluator = Evaluator(
-                self._current_state, self.weights, self.parallel, self.scoring, self.lookahead, self.beam_width
+                self._current_state,
+                self.weights,
+                self.parallel,
+                self.scoring,
+                self.lookahead,
+                self.beam_width,
+                self.unseen_piece,
             )
         else:
             self._evaluator.update_state(self._current_state)

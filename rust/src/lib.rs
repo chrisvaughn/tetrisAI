@@ -25,6 +25,7 @@ const ACTIONS: [&str; 4] = ["move_left", "move_right", "rot_cw", "rot_ccw"];
 
 type Cells = [(i32, i32); 4]; // (row, col)
 type PyPiece = Vec<Vec<(i32, i32)>>; // cells per rotation, as passed from Python
+type PyUnseen = (Vec<(PyPiece, usize, f64)>, usize, usize); // (cells, spawn rotation, chance), beam, width
 
 /// Filled/empty changes along a row, counting the walls as filled.
 fn row_transitions(r: u32) -> i32 {
@@ -100,13 +101,23 @@ impl Board {
 // Positions in _WEIGHT_ORDER.
 const LINES: usize = 0;
 const BURN: usize = 13;
+const TETRIS: usize = 14;
 
 struct Params {
-    weights: [f64; 14],
+    weights: [f64; 15],
     move_cost: f64,
     burn_danger_height: i32,
     frames_per_cell: u32,
     period: u32,
+}
+
+/// Evaluator._TETRIS_VALUE for a tetris.
+fn tetris_value(lines: i32) -> f64 {
+    if lines == 4 {
+        20.0
+    } else {
+        0.0
+    }
 }
 
 impl Params {
@@ -212,6 +223,7 @@ fn place_and_score(board: &Board, cells: &Cells, x: i32, y: i32, params: &Params
         total.weighted_cells as f64,
         right_well as f64,
         params.burn(lines, height),
+        tetris_value(lines),
     ];
     let mut score = 0.0;
     for (w, v) in params.weights.iter().zip(values) {
@@ -425,26 +437,120 @@ fn parse_piece(rotations: PyPiece) -> PyResult<Vec<Cells>> {
 /// (score, lines, rot, x, y, presses, last_input_y, inputs per frame)
 type Ranked = (f64, i32, usize, i32, i32, u16, i32, Vec<&'static str>);
 
+/// The part of a move's score that the board after it no longer shows, see Evaluator._event_score.
+fn event_score(c: &Candidate, params: &Params) -> f64 {
+    let peak = c.board.info.iter().map(|i| i.peak).min().unwrap_or(0);
+    params.weights[LINES] * c.lines as f64
+        + params.weights[BURN] * params.burn(c.lines, ROWS as i32 - peak)
+        + params.weights[TETRIS] * tetris_value(c.lines)
+        + params.move_cost * c.lock.presses as f64
+}
+
+/// A piece's cells per rotation, and the rotation it spawns in.
+struct Spawning {
+    cells: Vec<Cells>,
+    rot: usize,
+}
+
+impl Spawning {
+    fn parse((cells, rot): (PyPiece, usize)) -> PyResult<Self> {
+        let cells = parse_piece(cells)?;
+        if rot >= cells.len() {
+            return Err(PyValueError::new_err("bad spawn rotation"));
+        }
+        Ok(Spawning { cells, rot })
+    }
+
+    /// Fills `search.locks` for the piece on `board`. False if it has no room to appear.
+    fn search(&self, board: &Board, params: &Params, search: &mut Search) -> bool {
+        let fits = self.cells[self.rot]
+            .iter()
+            .all(|&(cy, cx)| cy + SPAWN_Y < 0 || (board.rows[(cy + SPAWN_Y) as usize] >> (cx + SPAWN_X)) & 1 == 0);
+        if fits {
+            search.run(&board.rows, &self.cells, (self.rot, SPAWN_X, SPAWN_Y), params, false);
+        }
+        fits
+    }
+
+    /// The score of the best placement on `board`, None if the piece cannot be placed.
+    fn best_score(&self, board: &Board, params: &Params, search: &mut Search) -> Option<f64> {
+        if !self.search(board, params, search) {
+            return None;
+        }
+        let scores = search.locks.iter().map(|l| {
+            place_and_score(board, &self.cells[l.rot], l.x, l.y, params).0 + params.move_cost * l.presses as f64
+        });
+        scores.reduce(f64::max)
+    }
+}
+
+/// Every placement in `locks`, scored on its own.
+fn candidates(board: &Board, cells: &[Cells], locks: &[Lock], params: &Params) -> Vec<Candidate> {
+    locks
+        .iter()
+        .map(|&lock| {
+            let (score, lines, after) = place_and_score(board, &cells[lock.rot], lock.x, lock.y, params);
+            Candidate {
+                score: score + params.move_cost * lock.presses as f64,
+                lines,
+                board: after,
+                lock,
+            }
+        })
+        .collect()
+}
+
+/// The pieces that may follow the next one, with their chances.
+struct Unseen {
+    pieces: Vec<(Spawning, f64)>,
+    beam: usize,
+    width: usize,
+}
+
+impl Unseen {
+    /// See Evaluator._unseen_piece_score. None if `next` cannot be placed after `first`.
+    fn score(&self, first: &Candidate, next: &Spawning, params: &Params, search: &mut Search) -> Option<f64> {
+        if !next.search(&first.board, params, search) {
+            return None;
+        }
+        let mut seconds = candidates(&first.board, &next.cells, &search.locks, params);
+        seconds.sort_by(|a, b| descending(a.score, b.score));
+        let values = seconds.iter().take(self.width).map(|second| {
+            let events = event_score(second, params);
+            let mut mean = 0.0;
+            for (piece, chance) in &self.pieces {
+                // Without room for the piece, the board stays as it is.
+                let best = piece.best_score(&second.board, params, search);
+                mean += chance * best.unwrap_or(second.score - events);
+            }
+            events + mean
+        });
+        Some(event_score(first, params) + values.reduce(f64::max)?)
+    }
+}
+
 /// The best `limit` moves (default: all) for a piece, best first, and how many were considered.
 ///
 /// `rows` are masks with bit c set iff column c is filled. A piece is its (row, col) cells per
 /// rotation. `start` is (rotation, x, y). `following` is the next piece and its spawn rotation,
-/// or None to score without lookahead.
+/// or None to score without lookahead. `unseen` lists what may come after that, with chances,
+/// how many of the best moves to judge by it, and how many placements of `following` to try.
 #[pyfunction]
-#[pyo3(signature = (rows, piece, start, following, weights, move_cost, frames_per_cell, period, lookahead, beam_width, burn_danger_height, limit=None))]
+#[pyo3(signature = (rows, piece, start, following, weights, move_cost, frames_per_cell, period, lookahead, beam_width, burn_danger_height, unseen=None, limit=None))]
 #[allow(clippy::too_many_arguments)]
 fn rank_moves(
     rows: [u32; ROWS],
     piece: PyPiece,
     start: (usize, i32, i32),
     following: Option<(PyPiece, usize)>,
-    weights: [f64; 14],
+    weights: [f64; 15],
     move_cost: f64,
     frames_per_cell: u32,
     period: u32,
     lookahead: bool,
     beam_width: Option<usize>,
     burn_danger_height: i32,
+    unseen: Option<PyUnseen>,
     limit: Option<usize>,
 ) -> PyResult<(Vec<Ranked>, usize)> {
     let piece = parse_piece(piece)?;
@@ -466,61 +572,38 @@ fn rank_moves(
 
     let mut search = Search::default();
     search.run(&board.rows, &piece, start, &params, true);
-    let mut candidates = Vec::with_capacity(search.locks.len());
-    for &lock in &search.locks {
-        let cells = &piece[lock.rot];
+    for lock in &search.locks {
         // Only a bad start position can lead here. Cells above the board are never bounds-checked.
         let outside = |&(cy, cx): &(i32, i32)| {
             let (r, c) = (lock.y + cy, lock.x + cx);
             r >= ROWS as i32 || (r >= 0 && !(0..COLS as i32).contains(&c))
         };
-        if cells.iter().any(outside) {
+        if piece[lock.rot].iter().any(outside) {
             return Err(PyValueError::new_err("piece starts outside the board"));
         }
-        let (score, lines, after) = place_and_score(&board, cells, lock.x, lock.y, &params);
-        candidates.push(Candidate {
-            score: score + params.move_cost * lock.presses as f64,
-            lines,
-            board: after,
-            lock,
-        });
     }
+    let following = following.map(Spawning::parse).transpose()?;
+    let unseen = match unseen {
+        Some((pieces, beam, width)) => {
+            let parse = |(cells, rot, chance)| Ok((Spawning::parse((cells, rot))?, chance));
+            let pieces = pieces.into_iter().map(parse).collect::<PyResult<_>>()?;
+            Some(Unseen { pieces, beam, width })
+        }
+        None => None,
+    };
 
+    let mut candidates = candidates(&board, &piece, &search.locks, &params);
+    let mut later = Search::default(); // for later pieces, `search` still holds the button presses
     if lookahead {
         candidates.sort_by(|a, b| descending(a.score, b.score)); // stable, like Python's sort
         if let Some(width) = beam_width.filter(|&w| w > 0) {
             candidates.truncate(width);
         }
-        if let Some((next_piece, next_rot)) = following {
-            let next_piece = parse_piece(next_piece)?;
-            let spawn = next_piece
-                .get(next_rot)
-                .ok_or_else(|| PyValueError::new_err("bad spawn rotation"))?;
-            let mut next_search = Search::default();
+        if let Some(next) = &following {
             for candidate in &mut candidates {
-                let after = &candidate.board;
-                let game_over = spawn.iter().any(|&(cy, cx)| {
-                    cy + SPAWN_Y >= 0 && (after.rows[(cy + SPAWN_Y) as usize] >> (cx + SPAWN_X)) & 1 == 1
-                });
-                if game_over {
-                    continue; // keep the first-level score
-                }
-                next_search.run(&after.rows, &next_piece, (next_rot, SPAWN_X, SPAWN_Y), &params, false);
-                let best = next_search
-                    .locks
-                    .iter()
-                    .map(|l| {
-                        place_and_score(after, &next_piece[l.rot], l.x, l.y, &params).0
-                            + params.move_cost * l.presses as f64
-                    })
-                    .fold(f64::NEG_INFINITY, f64::max);
-                if best > f64::NEG_INFINITY {
-                    // Terms the final board no longer shows, see Evaluator._event_score.
-                    let peak = after.info.iter().map(|i| i.peak).min().unwrap_or(0);
-                    let events = params.weights[LINES] * candidate.lines as f64
-                        + params.weights[BURN] * params.burn(candidate.lines, ROWS as i32 - peak)
-                        + params.move_cost * candidate.lock.presses as f64;
-                    candidate.score = events + best;
+                // If the game is over, keep the first-level score.
+                if let Some(best) = next.best_score(&candidate.board, &params, &mut later) {
+                    candidate.score = event_score(candidate, &params) + best;
                 }
             }
         }
@@ -528,13 +611,24 @@ fn rank_moves(
 
     let n_rot = piece.len();
     let tie_break = |c: &Candidate| ((c.lock.x - start_x).abs(), (c.lock.rot + n_rot - start_rot) % n_rot);
-    candidates.sort_by(|a, b| {
+    let preference = |a: &Candidate, b: &Candidate| {
         (b.lines == 4)
             .cmp(&(a.lines == 4))
             .then(descending(a.score, b.score))
             .then(b.lines.cmp(&a.lines))
             .then(tie_break(a).cmp(&tie_break(b)))
-    });
+    };
+    candidates.sort_by(preference);
+    if let (Some(unseen), Some(next)) = (&unseen, &following) {
+        candidates.truncate(unseen.beam);
+        for candidate in &mut candidates {
+            if let Some(score) = unseen.score(candidate, next, &params, &mut later) {
+                candidate.score = score;
+            }
+        }
+        candidates.sort_by(preference);
+    }
+
     let ranked = candidates
         .iter()
         .take(limit.unwrap_or(usize::MAX))
@@ -586,7 +680,7 @@ mod tests {
 
     /// Params where only the weight at `index` counts.
     fn only(index: usize) -> Params {
-        let mut weights = [0.0; 14];
+        let mut weights = [0.0; 15];
         weights[index] = 1.0;
         Params {
             weights,
@@ -715,6 +809,54 @@ mod tests {
             (2, 15, 0.0),
         ] {
             assert_eq!(params.burn(lines, height), expected, "{lines} lines at height {height}");
+        }
+    }
+
+    #[test]
+    fn tetris_weight_applies_to_four_lines_only() {
+        for n in 0..=4 {
+            let (score, _, _) = place_and_score(&board(&vec!["#########."; n]), &UPRIGHT_I, 9, 16, &only(TETRIS));
+            assert_eq!(score, if n == 4 { 20.0 } else { 0.0 });
+        }
+    }
+
+    #[test]
+    fn unseen_pieces_count_by_their_chance() {
+        let i = || Spawning {
+            cells: vec![[(2, 0), (2, 1), (2, 2), (2, 3)], [(0, 2), (1, 2), (2, 2), (3, 2)]],
+            rot: 0,
+        };
+        let o = || Spawning {
+            cells: vec![[(2, 1), (2, 2), (3, 1), (3, 2)]],
+            rot: 0,
+        };
+        let params = only(TETRIS);
+        let before = board(&["#########."; 4]);
+        // An O on the left leaves the well open.
+        let (score, lines, after) = place_and_score(&before, &[(0, 0), (0, 1), (1, 0), (1, 1)], 0, 14, &params);
+        let lock = Lock {
+            rot: 0,
+            x: 0,
+            y: 14,
+            node: NO_NODE,
+            presses: 0,
+            last_input_y: 0,
+            frames: 0,
+        };
+        let first = Candidate {
+            score,
+            lines,
+            board: after,
+            lock,
+        };
+        for chance in [0.0, 0.25, 1.0] {
+            let unseen = Unseen {
+                pieces: vec![(i(), chance), (o(), 1.0 - chance)],
+                beam: 1,
+                width: 1,
+            };
+            let score = unseen.score(&first, &o(), &params, &mut Search::default());
+            assert_eq!(score, Some(chance * 20.0));
         }
     }
 

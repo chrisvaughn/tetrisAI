@@ -30,6 +30,7 @@ class GenomeFitness:
         fitness_fraction=0.33,
         soft_drop_score=False,
         consistency=False,
+        unseen_piece=False,
     ):
         self.piece_lists = piece_lists
         self.result_key = result_key
@@ -41,6 +42,7 @@ class GenomeFitness:
         self.fitness_fraction = fitness_fraction
         self.soft_drop_score = soft_drop_score
         self.consistency = consistency
+        self.unseen_piece = unseen_piece
         self._seeds = None
 
     def _games(self, seeds):
@@ -59,6 +61,7 @@ class GenomeFitness:
             scoring=self.scoring,
             lookahead=self.lookahead,
             beam_width=self.beam_width,
+            unseen_piece=self.unseen_piece,
         )
         results = []
         for piece_list in self._games(seeds):
@@ -144,6 +147,7 @@ def main(args):
             args.fitness_fraction,
             args.soft_drop_score,
             args.consistency,
+            args.unseen_piece,
         ),
         "lines": top_two_thirds_avg_of(
             piece_lists,
@@ -155,6 +159,7 @@ def main(args):
             args.beam_width,
             args.fitness_fraction,
             consistency=args.consistency,
+            unseen_piece=args.unseen_piece,
         ),
     }
     ga = GA(
@@ -184,11 +189,19 @@ def create_bot(
     scoring: str = "v2",
     lookahead: bool = False,
     beam_width: int = None,
+    unseen_piece: bool = False,
 ):
     if bot_model == "WeightedBot":
         if weights is None:
             weights = Weights()
-        return WeightedBot(weights, parallel=parallel, scoring=scoring, lookahead=lookahead, beam_width=beam_width)
+        return WeightedBot(
+            weights,
+            parallel=parallel,
+            scoring=scoring,
+            lookahead=lookahead,
+            beam_width=beam_width,
+            unseen_piece=unseen_piece,
+        )
     elif bot_model == "RandomBot":
         return RandomBot("RandomBot")
     else:
@@ -206,6 +219,7 @@ def top_two_thirds_avg_of(
     fitness_fraction=0.33,
     soft_drop_score=False,
     consistency=False,
+    unseen_piece=False,
 ):
     return GenomeFitness(
         piece_lists,
@@ -218,6 +232,7 @@ def top_two_thirds_avg_of(
         fitness_fraction,
         soft_drop_score,
         consistency,
+        unseen_piece,
     )
 
 
@@ -367,6 +382,13 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--lookahead", action="store_true", default=False, help="evaluate next piece for each candidate move"
+    )
+    parser.add_argument(
+        "--unseen-piece",
+        dest="unseen_piece",
+        action="store_true",
+        default=False,
+        help="also average over the unseen piece after the next, weighted by its NES odds (implies --lookahead)",
     )
     parser.add_argument(
         "--beam-width",
