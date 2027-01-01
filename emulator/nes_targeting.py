@@ -79,7 +79,7 @@ def piece_to_nes(piece) -> tuple[int, int, int]:
     orient_id, pivot_dx, pivot_dy = PY_TO_NES[(piece.name, piece.current_shape_idx)]
     min_r = min(r for r, _ in cells)
     min_c = min(c for _, c in cells)
-    return orient_id, min_c - pivot_dx, min_r - pivot_dy
+    return orient_id, int(min_c - pivot_dx), int(min_r - pivot_dy)
 
 
 def _hard_drop_corner_y(state, rot: int, corner_x: int) -> int:
