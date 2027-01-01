@@ -143,10 +143,9 @@ fn place_and_score(board: &Board, cells: &Cells, x: i32, y: i32, params: &Params
     let lines = b.rows.iter().filter(|&&r| r == FULL_ROW).count();
     if lines > 0 {
         let mut rows = [0; ROWS];
-        let mut to = lines;
-        for &row in b.rows.iter().filter(|&&r| r != FULL_ROW) {
+        let kept = b.rows.iter().filter(|&&r| r != FULL_ROW);
+        for (to, &row) in (lines..).zip(kept) {
             rows[to] = row;
-            to += 1;
         }
         b = Board::new(rows);
         covered = b.info.iter().map(|i| i.holes).sum();
