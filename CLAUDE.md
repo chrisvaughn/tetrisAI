@@ -45,9 +45,10 @@ uv run python run.py --bot-model Random --seed 12345 --stats
 
 The only emulator backend is FCEUX, driven by a file-based IPC bridge (`fceux_bridge.lua`).
 Playback is **closed-loop**: Python plans a placement and sends a steering *target*
-(`send_target` → `steer:<orient>:<py>=<px>,...`); the bridge reads the live piece state
-from NES RAM each frame and steers the real piece to it (rotate, then track the per-row
-column, tucking under overhangs). This reacts like a human and is robust to vision/IPC
+(`send_target` → `steer:<frames_per_row>:<py>=<orient>/<px>,...`); the bridge reads the live
+piece state from NES RAM each frame and steers the real piece to it, following the orientation
+and column given for each row, so pieces can tuck under overhangs and rotate late.
+This reacts like a human and is robust to vision/IPC
 latency. The target is computed by `emulator/nes_targeting.py` from the chosen move; an
 older open-loop `send_frame_sequence` (frame_seq) remains in the bridge but is unused.
 

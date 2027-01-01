@@ -91,13 +91,17 @@ def assert_same_move(ev):
 
 @pytest.mark.parametrize("frames_per_cell", [1, 2, 3, 5])
 @pytest.mark.parametrize("ms_per_keypress", [17.0, 33.0, 44.0])
-def test_locks_match_reference_search(frames_per_cell, ms_per_keypress):
+@pytest.mark.parametrize("reaction_frames", [0, 5])
+def test_locks_match_reference_search(frames_per_cell, ms_per_keypress, reaction_frames):
     rng = random.Random(f"{frames_per_cell}-{ms_per_keypress}")
     for piece in Tetrominoes:
         for _ in range(4):
             state = make_state(random_board(rng), piece, frames_per_cell=frames_per_cell)
             state.ms_per_keypress = ms_per_keypress
+            state.reaction_frames = reaction_frames
             p = state.current_piece
+            if reaction_frames:
+                p._y += rng.randint(0, 2)  # vision may find the piece a few rows down
             locks = fast_eval.find_locks(
                 fast_eval.from_array(state.board.board).rows,
                 fast_eval._piece_cells(p),
@@ -105,6 +109,7 @@ def test_locks_match_reference_search(frames_per_cell, ms_per_keypress):
                 *p.zero_based_corner_xy,
                 frames_per_cell,
                 input_period(ms_per_keypress),
+                reaction_frames,
             )
             # Same positions, button sequences and order.
             assert [lock.to_path() for lock in locks] == find_all_placements(state)
@@ -222,6 +227,23 @@ def test_tetris_weight_counts_for_every_piece(engine):
         assert assert_same_move(ev).score == 0.5 * Evaluator._TETRIS_VALUE
 
 
+def test_reaction_delay_matches_reference(engine):
+    """The delay also applies to the next piece and the unseen one after it."""
+    rng = random.Random(8)
+    changed = 0
+    for i in range(12):
+        board, piece, following = random_board(rng), rng.choice(Tetrominoes), rng.choice(Tetrominoes)
+        weights, moves = random_weights(rng), []
+        for reaction_frames in (0, 5):
+            state = make_state(board, piece, following, frames_per_cell=1)
+            state.reaction_frames = reaction_frames
+            ev = evaluator(state, weights, lookahead=True, beam_width=3, unseen_piece=i < 2)
+            moves.append(assert_same_move(ev))
+        assert all(action == "noop" for action in moves[1].input_sequence[:5])
+        changed += moves[0].input_sequence != moves[1].input_sequence
+    assert changed
+
+
 def test_lookahead_without_next_piece_matches_reference(engine):
     rng = random.Random(3)
     for piece in Tetrominoes:
@@ -299,6 +321,7 @@ def test_rust_ranks_every_move_like_python(make_board, lookahead):
             frames_per_cell=rng.choice([1, 2, 3, 5, 48]),
         )
         state.ms_per_keypress = rng.choice([17.0, 33.0, 44.0, 80.0])
+        state.reaction_frames = rng.choice([0, 1, 5, 12])
         unseen_piece = lookahead and rng.random() < 0.3
         args = (state, random_weights(rng), lookahead, rng.choice([None, 3, 10]), rng.choice([10, 14]), unseen_piece)
         expected = fast_eval.rank_candidates(*args)

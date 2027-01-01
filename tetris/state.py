@@ -30,6 +30,7 @@ class GameState:
         self.piece_list = deque(piece_list) if piece_list is not None else None
         self.frames_per_cell: int = 0  # 0 = no fall simulation; set by Game or caller
         self.ms_per_keypress: float = MS_PER_KEYPRESS_FCEUX
+        self.reaction_frames: int = 0  # frames a new piece falls before the player can press a button
         self._renderer = None  # lazily created BoardRenderer, used by display()
 
     def select_next_piece(self) -> Piece:
@@ -70,6 +71,7 @@ class GameState:
         new_state.piece_list = self.piece_list  # not mutated during move evaluation
         new_state.frames_per_cell = self.frames_per_cell
         new_state.ms_per_keypress = self.ms_per_keypress
+        new_state.reaction_frames = self.reaction_frames
         new_state._renderer = None
         return new_state
 

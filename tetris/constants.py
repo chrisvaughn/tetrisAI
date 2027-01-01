@@ -43,3 +43,9 @@ MS_PER_KEYPRESS = 44.0
 # Time cost per keypress for the FCEUX file-based IPC path:
 # Lua bridge takes 2 NES frames per press (hold + gap) = 2 × 16.67ms ≈ 33ms
 MS_PER_KEYPRESS_FCEUX = 33.0
+
+# Frames from a piece appearing on FCEUX until the first button press moves it: capturing the
+# screen, recognising the piece and sending the target. Measured at 4 to 6. Keep it even: at two
+# frames per row, the bridge presses on the first frame of a row, and with an odd delay the search
+# plans presses on the second, so late slides miss.
+REACTION_FRAMES_FCEUX = 4

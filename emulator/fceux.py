@@ -149,20 +149,21 @@ class FCEUXEmulator:
             return
         self._send_command("frame_seq:" + "|".join(steps))
 
-    def send_target(self, orient_id: int, waypoints: list[tuple]):
-        """Hand the closed-loop bridge a steering target: a final NES orientation id and a
-        per-row pivot-column schedule [(py_end, px), ...]. The bridge buffers it and steers
-        the real piece there via RAM feedback (rotate, then track the column per row).
+    def send_target(self, frames_per_row: int, waypoints: list[tuple[int, int, int]]):
+        """Hand the closed-loop bridge a steering target: for each row, the orientation and pivot
+        column the piece should have when it leaves that row, [(py_end, orient_id, px), ...]. The
+        bridge buffers it and steers the real piece there via RAM feedback. It needs the fall speed
+        to know which row the piece will be in when a button press takes effect.
 
         Fire-and-forget: we do NOT block on an ack. The bridge steers autonomously, so a
         stuck/late ack must never freeze us — otherwise the NES keeps dropping pieces
         uncontrolled during the wait and cascades to a top-out. A rare dropped command just
         means one unsteered piece; the next piece's target self-corrects. The command file
         is written atomically (temp + rename) so the bridge never reads a partial line."""
-        wps = ",".join(f"{py}={px}" for py, px in waypoints)
+        wps = ",".join(f"{py}={oid}/{px}" for py, oid, px in waypoints)
         tmp = CMD_FILE + ".tmp"
         with open(tmp, "w") as f:
-            f.write(f"steer:{orient_id}:{wps}\n")
+            f.write(f"steer:{frames_per_row}:{wps}\n")
         os.replace(tmp, CMD_FILE)
 
     def drop_on(self):

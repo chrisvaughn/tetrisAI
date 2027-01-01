@@ -109,6 +109,8 @@ struct Params {
     burn_danger_height: i32,
     frames_per_cell: u32,
     period: u32,
+    /// Frames a new piece falls before the first button press.
+    reaction_frames: u32,
 }
 
 /// Evaluator._TETRIS_VALUE for a tetris.
@@ -328,8 +330,11 @@ impl Search {
         });
         let mut fit = fits(y);
         let mut frame = 0;
+        // As in first_press_frame: a piece found below the spawn row has used up part of the delay.
+        let first_press =
+            (params.reaction_frames as i64 - params.frames_per_cell as i64 * (y - SPAWN_Y) as i64).max(0) as u32;
         while !self.layer.is_empty() {
-            if frame % params.period == 0 {
+            if frame >= first_press && (frame - first_press).is_multiple_of(params.period) {
                 self.next.clear();
                 let mut seen = [0u32; 4];
                 for &e in &self.layer {
@@ -536,7 +541,7 @@ impl Unseen {
 /// or None to score without lookahead. `unseen` lists what may come after that, with chances,
 /// how many of the best moves to judge by it, and how many placements of `following` to try.
 #[pyfunction]
-#[pyo3(signature = (rows, piece, start, following, weights, move_cost, frames_per_cell, period, lookahead, beam_width, burn_danger_height, unseen=None, limit=None))]
+#[pyo3(signature = (rows, piece, start, following, weights, move_cost, frames_per_cell, period, lookahead, beam_width, burn_danger_height, unseen=None, limit=None, reaction_frames=0))]
 #[allow(clippy::too_many_arguments)]
 fn rank_moves(
     rows: [u32; ROWS],
@@ -552,6 +557,7 @@ fn rank_moves(
     burn_danger_height: i32,
     unseen: Option<PyUnseen>,
     limit: Option<usize>,
+    reaction_frames: u32,
 ) -> PyResult<(Vec<Ranked>, usize)> {
     let piece = parse_piece(piece)?;
     let (start_rot, start_x, start_y) = start;
@@ -567,6 +573,7 @@ fn rank_moves(
         burn_danger_height,
         frames_per_cell,
         period,
+        reaction_frames,
     };
     let board = Board::new(rows);
 
@@ -688,7 +695,30 @@ mod tests {
             burn_danger_height: 10,
             frames_per_cell: 2,
             period: 1,
+            reaction_frames: 0,
         }
+    }
+
+    #[test]
+    fn no_button_is_pressed_before_the_reaction_delay() {
+        // An O piece above a stack that leaves it six rows to fall, two frames each.
+        let o: Vec<Cells> = vec![[(0, 1), (0, 2), (1, 1), (1, 2)]];
+        let rows = board(&["#########."; 14]).rows;
+        let columns = |reaction_frames| {
+            let params = Params {
+                reaction_frames,
+                ..only(LINES)
+            };
+            let mut search = Search::default();
+            search.run(&rows, &o, (0, SPAWN_X, SPAWN_Y), &params, true);
+            for lock in &search.locks {
+                let first = search.inputs(lock).iter().position(|&i| i != "noop");
+                assert!(first.is_none_or(|f| f >= reaction_frames as usize));
+            }
+            search.locks.len()
+        };
+        assert!(columns(0) > columns(12));
+        assert_eq!(columns(100), 1); // it can only fall straight down
     }
 
     #[test]

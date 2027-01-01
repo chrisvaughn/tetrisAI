@@ -14,7 +14,7 @@ from bot import RandomBot, WeightedBot, by_mode, get_pool, shutdown_pool
 from bot.weighted_bot import fast_eval
 from emulator.nes_targeting import target_for
 from tetris import Board, GameState, Tetrominoes, frames_per_cell_by_level
-from tetris.constants import MS_PER_FRAME
+from tetris.constants import MS_PER_FRAME, REACTION_FRAMES_FCEUX
 from tetris.frame_player import step_piece
 from tetris.game import score_by_number_of_lines_cleared
 from vision import FCEUX_OFFSETS, Detectorist
@@ -260,6 +260,7 @@ def _run_with_emulator(args, bot, emulator):
     gs = GameState(args.seed)
     level = args.level
     gs.frames_per_cell = frames_per_cell_by_level.get(level, 1)
+    gs.reaction_frames = REACTION_FRAMES_FCEUX
     detector = Detectorist(FCEUX_OFFSETS)
 
     expected_state: Union[GameState, None] = None
@@ -328,8 +329,8 @@ def _run_with_emulator(args, bot, emulator):
                 print(f"Level {level}")
             # Only needed here: the preview changes when a new piece appears.
             gs.next_piece = detector.detect_next_piece()
-            # Plan from the current detected state; the closed-loop bridge steers reactively,
-            # so a few frames of planning latency is fine (it adjusts every frame).
+            # Plan from the current detected state. The search leaves out placements that can only be
+            # reached by pressing before the target arrives (gs.reaction_frames).
             bot.update_state(gs)
             best_move, time_taken, moves_considered = bot.get_best_move(args.debug)
 
@@ -338,8 +339,8 @@ def _run_with_emulator(args, bot, emulator):
             piece_stats[gs.current_piece.name] += 1
             # Compute the NES steering target and hand it to the bridge (buffered; the bridge
             # adopts it the moment the piece is controllable and steers via RAM feedback).
-            orient_id, waypoints = target_for(best_move, gs)
-            emulator.send_target(orient_id, waypoints)
+            waypoints = target_for(best_move, gs)
+            emulator.send_target(gs.frames_per_cell, waypoints)
             # Use the end state from the bot move
             expected_state = best_move.end_state.clone() if best_move.end_state else gs.clone()
             if args.diag:
@@ -358,14 +359,14 @@ def _run_with_emulator(args, bot, emulator):
                     expected_state.board.print()
             last_move_info = (
                 f"piece={gs.current_piece.name}, rotations={best_move.rotations}, "
-                f"translation={best_move.translation}, target=(oid={orient_id}, wps={waypoints})"
+                f"translation={best_move.translation}, target={waypoints}"
             )
             if args.stats:
                 print(
                     f"Move {move_count}: Piece: {gs.current_piece.name}, "
                     f"Considered {moves_considered} moves in {int(time_taken * 1000)} ms."
                 )
-                print(f"\tTarget: orient={orient_id} waypoints={waypoints}")
+                print(f"\tTarget (row, orientation, column): {waypoints}")
             # Track lines completed if available
             if hasattr(best_move, "lines_completed") and best_move.lines_completed:
                 lines = best_move.lines_completed

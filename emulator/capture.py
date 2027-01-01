@@ -1,6 +1,6 @@
 import signal
 import time
-from multiprocessing import Process, Queue, shared_memory
+from multiprocessing import Process, Queue, parent_process, shared_memory
 from queue import Empty
 
 import cv2
@@ -29,17 +29,22 @@ def capture_latest_image_into_shared_memory(
     capture_counter = 0
     start_time = time.time()
     img = np.ndarray(shape, dtype=dtype, buffer=shared_mem.buf)
+    window_seen = False
     while True:
         capture_start_time = time.time()
         capture_counter += 1
         if display_fps and capture_counter % 100 == 0:
             actual_fps = capture_counter / (time.time() - start_time)
             print(f"Capturing at {actual_fps:.2f} FPS")
+        latest = capturer.next_image
+        if latest is None:
+            # The emulator can take a while to open its window. Once it has been there, it was closed.
+            if window_seen or not parent_process().is_alive():
+                break
+            continue
+        window_seen = True
         # copy the latest image into the shared memory
-        try:
-            img[:] = capturer.next_image[:]
-        except TypeError:
-            break
+        img[:] = latest
         queue.put(True)
         # sleep for the remaining time to achieve the desired fps
         time.sleep(max(0, 1 / fps - (time.time() - capture_start_time)))
