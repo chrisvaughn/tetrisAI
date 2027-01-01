@@ -17,7 +17,9 @@ from tetris import Board, GameState, Tetrominoes, frames_per_cell_by_level
 from tetris.constants import MS_PER_FRAME, REACTION_FRAMES_FCEUX
 from tetris.frame_player import step_piece
 from tetris.game import score_by_number_of_lines_cleared
+from tetris.levels import level_after, lines_to_reach
 from vision import FCEUX_OFFSETS, Detectorist
+from vision.detect import LineCounter
 from visualization import LiveViewer
 
 
@@ -65,6 +67,40 @@ def get_weights_from_save(mode, save_file=None, save_gen=None):
                 return saved.genomes[0].weights
     print(f"Getting weights for mode: {mode}")
     return by_mode[mode]
+
+
+# Switching this many lines before level 29 (about 20 pieces) leaves time to burn the stack down.
+SWITCH_LINES_BEFORE_29 = 8
+
+
+class WeightSwitch:
+    """Gives the bot other weights, once, when enough lines are cleared."""
+
+    def __init__(self, bot, weights, at_lines):
+        self._bot = bot
+        self._weights = weights
+        self.at_lines = at_lines
+        self.done = False
+
+    def update(self, lines):
+        if self.done or lines < self.at_lines:
+            return
+        self._bot.update_weights(self._weights)
+        self.done = True
+        print(f"Switched weights at {lines} lines")
+
+
+def get_weight_switch(bot, switch_to, switch_gen, at_lines, starting_level):
+    """`switch_to` is a save file or the name of built-in weights."""
+    if switch_to in by_mode:
+        weights = by_mode[switch_to]
+    elif os.path.isfile(switch_to):
+        weights = get_weights_from_save(None, switch_to, switch_gen)
+    else:
+        raise SystemExit(f"--switch-to: {switch_to} is neither a save file nor one of {', '.join(by_mode)}")
+    if at_lines is None:
+        at_lines = max(0, lines_to_reach(starting_level, 29) - SWITCH_LINES_BEFORE_29)
+    return WeightSwitch(bot, weights, at_lines)
 
 
 def print_board_diff(expected, actual):
@@ -149,13 +185,19 @@ def main(args):
         # Only these need the original scoring code; in-memory games ignore --debug when choosing moves.
         slow = args.scoring == "v1" or (args.debug and args.emulator)
         print(f"Move evaluation: {'Python (original, slow)' if slow else fast_eval.engine()}")
+    switch = None
+    if args.switch_to:
+        if args.bot_model == "Random":
+            raise SystemExit("--switch-to needs a weighted bot")
+        switch = get_weight_switch(bot, args.switch_to, args.switch_gen, args.switch_lines, args.level)
+        print(f"Switching to {args.switch_to} at {switch.at_lines} lines")
     if args.emulator:
-        run_with_emulator(args, bot)
+        run_with_emulator(args, bot, switch)
     else:
-        run_in_memory(args, bot)
+        run_in_memory(args, bot, switch)
 
 
-def run_in_memory(args, bot):
+def run_in_memory(args, bot, switch=None):
     """Deterministic frame-stepped playback.
 
     Each piece's per-frame plan (`best_move.to_frame_sequence()`) is played through
@@ -168,7 +210,6 @@ def run_in_memory(args, bot):
     level = args.level
     starting_level = level
     state.frames_per_cell = frames_per_cell_by_level[level]
-    first_advance = min(level * 10 + 10, max(100, level * 10 - 50))
     frame_delay = (MS_PER_FRAME / 1000.0) / args.speed if args.speed > 0 else 0.0
 
     lines = 0
@@ -187,6 +228,8 @@ def run_in_memory(args, bot):
     while not quit_requested:
         move_count += 1
         piece_stats[cp.name] += 1
+        if switch is not None:
+            switch.update(lines)
         bot.update_state(state)
         best_move, time_taken, moves_considered = bot.get_best_move(debug=False)
         if args.stats:
@@ -218,11 +261,8 @@ def run_in_memory(args, bot):
             print("WARNING: playback diverged from predicted end_state")
         if cleared > 0:
             lines += cleared
-            if lines >= first_advance:
-                new_level = starting_level + 1 + (lines - first_advance) // 10
-                if new_level != level:
-                    level = new_level
-                    state.frames_per_cell = frames_per_cell_by_level.get(level, 1)
+            level = level_after(starting_level, lines)
+            state.frames_per_cell = frames_per_cell_by_level.get(level, 1)
             if cleared <= len(score_by_number_of_lines_cleared):
                 score += score_by_number_of_lines_cleared[cleared - 1] * (level + 1)
             line_combos[cleared] += 1
@@ -241,17 +281,17 @@ def run_in_memory(args, bot):
     print_final_stats(lines, piece_stats, line_combos)
 
 
-def run_with_emulator(args, bot):
+def run_with_emulator(args, bot, switch=None):
     from emulator.fceux import FCEUXEmulator
 
     emulator = FCEUXEmulator(args.music, args.level, args.sound, args.manual_start)
     try:
-        _run_with_emulator(args, bot, emulator)
+        _run_with_emulator(args, bot, emulator, switch)
     finally:
         emulator.destroy()
 
 
-def _run_with_emulator(args, bot, emulator):
+def _run_with_emulator(args, bot, emulator, switch=None):
     move_count = 0
     lines_completed = 0
     line_combos = Counter()
@@ -262,6 +302,7 @@ def _run_with_emulator(args, bot, emulator):
     gs.frames_per_cell = frames_per_cell_by_level.get(level, 1)
     gs.reaction_frames = REACTION_FRAMES_FCEUX
     detector = Detectorist(FCEUX_OFFSETS)
+    line_counter = LineCounter()
 
     expected_state: Union[GameState, None] = None
     last_move_info = None
@@ -327,6 +368,9 @@ def _run_with_emulator(args, bot, emulator):
                 level = shown_level
                 gs.frames_per_cell = frames_per_cell_by_level.get(level, 1)
                 print(f"Level {level}")
+            shown_lines = line_counter.update(detector.detect_lines())
+            if switch is not None:
+                switch.update(shown_lines)
             # Only needed here: the preview changes when a new piece appears.
             gs.next_piece = detector.detect_next_piece()
             # Plan from the current detected state. The search leaves out placements that can only be
@@ -367,6 +411,7 @@ def _run_with_emulator(args, bot, emulator):
                     f"Considered {moves_considered} moves in {int(time_taken * 1000)} ms."
                 )
                 print(f"\tTarget (row, orientation, column): {waypoints}")
+                print(f"\tOn screen: level {shown_level}, lines {line_counter.lines}")
             # Track lines completed if available
             if hasattr(best_move, "lines_completed") and best_move.lines_completed:
                 lines = best_move.lines_completed
@@ -375,7 +420,7 @@ def _run_with_emulator(args, bot, emulator):
             decision_move = best_move
 
         if viewer is not None:
-            info = {"Move": move_count, "Lines": lines_completed, "Level": level}
+            info = {"Move": move_count, "Lines": line_counter.lines, "Level": level}
             if not viewer.update(gs, decision_move, info=info):
                 break
             decision_move = None
@@ -418,6 +463,21 @@ if __name__ == "__main__":
         "--save-gen",
         type=int,
         help="use weights from specified generation in save file",
+    )
+    parser.add_argument(
+        "--switch-to",
+        metavar="WEIGHTS",
+        help="change to these weights shortly before level 29: a save file, or built-in weights like lines_lookahead",
+    )
+    parser.add_argument(
+        "--switch-gen",
+        type=int,
+        help="use weights from specified generation in the --switch-to save file",
+    )
+    parser.add_argument(
+        "--switch-lines",
+        type=int,
+        help=f"lines at which to switch (default: {SWITCH_LINES_BEFORE_29} before level 29, 222 from level 19)",
     )
     parser.add_argument(
         "--drop",

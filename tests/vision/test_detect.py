@@ -214,45 +214,74 @@ def test_detectorist():
             assert np.array_equal(tc["board"], d.board.board)
 
 
-def _screen_showing(level, offsets):
-    """The gameplay screen with another level number drawn into it."""
+def _screen_showing(text, region):
+    """A black screen with a number in the game's font."""
     image = np.zeros((240, 256), dtype=np.uint8)
-    y0, _, x0, _ = offsets["level"]
-    for i, digit in enumerate(f"{level:02d}"):
+    y0, _, x0, _ = region
+    for i, digit in enumerate(text):
         image[y0 : y0 + 8, x0 + 8 * i : x0 + 8 * i + 8] = detect._DIGITS[int(digit)]
     return image
 
 
-def _read_level(image, offsets):
+def _detector(image, offsets=FCEUX_OFFSETS):
     detector = Detectorist(offsets)
     detector.image = image
-    return detector.detect_level()
+    return detector
 
 
-def test_level_on_screenshots():
-    for name in detect_results:
-        image = cv2.cvtColor(cv2.imread(os.path.join(image_path, name)), cv2.COLOR_BGR2GRAY)
-        image = cv2.resize(image, (256, 240), interpolation=cv2.INTER_AREA)
-        level = 1 if name in ("image6.png", "image7.png", "image10.png", "image13.png") else 0
-        assert _read_level(image, detect.NESTOPIA_OFFSETS) == level, name
-    gameplay = os.path.join(cur_dir, "..", "..", "emulator", "templates", "gameplay.png")
-    assert _read_level(cv2.imread(gameplay, cv2.IMREAD_GRAYSCALE), FCEUX_OFFSETS) == 0
-
-
-@pytest.mark.parametrize("level", range(30))
-def test_level_survives_window_scaling(level):
-    """FCEUX captures are scaled up to the window and back, which blurs and shifts the digits."""
-    screen = _screen_showing(level, FCEUX_OFFSETS)
-    assert _read_level(screen, FCEUX_OFFSETS) == level
+def _captures(screen):
+    """The screen as FCEUX captures show it: scaled to the window and back, which blurs and shifts it."""
+    yield screen
     for width, height in [(503, 430), (512, 448), (400, 360), (300, 270)]:
         for shift in (-0.5, 0, 0.5):
             moved = cv2.warpAffine(screen, np.float32([[1, 0, shift], [0, 1, shift]]), (256, 240))
             window = cv2.resize(moved, (width, height), interpolation=cv2.INTER_LINEAR)
-            captured = cv2.resize(window, (256, 240), interpolation=cv2.INTER_AREA)
-            assert _read_level(captured, FCEUX_OFFSETS) == level
+            yield cv2.resize(window, (256, 240), interpolation=cv2.INTER_AREA)
 
 
-def test_level_is_none_when_unreadable():
-    assert _read_level(np.zeros((240, 256), dtype=np.uint8), FCEUX_OFFSETS) is None
+def test_level_and_lines_on_screenshots():
+    expected = {3: (0, 1), 4: (0, 1), 5: (0, 1), 6: (1, 13), 7: (1, 14), 9: (0, 3), 10: (1, 12), 12: (0, 3)}
+    expected |= {13: (1, 12), 15: (0, 3)}
+    for i in range(1, 16):
+        image = cv2.cvtColor(cv2.imread(os.path.join(image_path, f"image{i}.png")), cv2.COLOR_BGR2GRAY)
+        image = cv2.resize(image, (256, 240), interpolation=cv2.INTER_AREA)
+        detector = _detector(image, detect.NESTOPIA_OFFSETS)
+        assert (detector.detect_level(), detector.detect_lines()) == expected.get(i, (0, 0)), i
+    gameplay = os.path.join(cur_dir, "..", "..", "emulator", "templates", "gameplay.png")
+    detector = _detector(cv2.imread(gameplay, cv2.IMREAD_GRAYSCALE))
+    assert (detector.detect_level(), detector.detect_lines()) == (0, 0)
+
+
+@pytest.mark.parametrize("level", range(30))
+def test_level_survives_window_scaling(level):
+    for capture in _captures(_screen_showing(f"{level:02d}", FCEUX_OFFSETS["level"])):
+        assert _detector(capture).detect_level() == level
+
+
+@pytest.mark.parametrize("lines", [0, 9, 68, 139, 222, 257, 346, 888, 909])
+def test_lines_survive_window_scaling(lines):
+    for capture in _captures(_screen_showing(f"{lines:03d}", FCEUX_OFFSETS["lines"])):
+        assert _detector(capture).detect_lines() == lines
+
+
+def test_numbers_are_none_when_unreadable():
     noise = np.random.default_rng(1).integers(0, 255, (240, 256), dtype=np.uint8)
-    assert _read_level(noise, FCEUX_OFFSETS) is None
+    for image in (np.zeros((240, 256), dtype=np.uint8), noise):
+        assert _detector(image).detect_level() is None
+        assert _detector(image).detect_lines() is None
+
+
+@pytest.mark.parametrize(
+    ("readings", "counted"),
+    [
+        ([0, 1, 1, 5], [0, 1, 1, 5]),
+        ([0, None, 2], [0, 0, 2]),
+        ([118, 119, 119], [0, 119, 119]),  # a doubtful reading counts once the next one agrees
+        ([0, 2, 222, 3, 3], [0, 2, 2, 3, 3]),  # misread once
+        ([0, 4, None, None, None, 12, 12], [0, 4, 4, 4, 4, 4, 12]),  # unreadable for a while
+        ([4, 2, 4], [4, 4, 4]),  # never goes down
+    ],
+)
+def test_line_counter(readings, counted):
+    counter = detect.LineCounter()
+    assert [counter.update(reading) for reading in readings] == counted
