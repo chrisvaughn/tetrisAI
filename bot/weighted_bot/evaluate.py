@@ -248,8 +248,21 @@ class Evaluator:
             return list(get_pool().imap_unordered(self.execute_and_score, placements))
         return [self.execute_and_score(p) for p in placements]
 
+    def _event_score(self, move: Move) -> float:
+        """The part of a move's score that its end board no longer shows: what it cleared and cost."""
+        values = move.score_parameters["values"]
+        return (
+            self._weights.lines * values["lines"]
+            + getattr(self._weights, "burn", 0.0) * values.get("burn", 0.0)
+            + self._weights.move_cost * values["move_cost"]
+        )
+
     def _best_lookahead_score(self, move: Move) -> float:
-        """Evaluate all placements of the next piece from move.end_state and return the best score."""
+        """Score of `move` followed by the best placement of the next piece.
+
+        The final board already reflects both moves, so board terms count once, from there.
+        The first move's events (see _event_score) must be added or they would be lost.
+        """
         state = move.end_state.clone()
         # end_state already has lines cleared (scoring_func calls check_full_lines).
         # If game is over or next piece unknown, fall back to the level-1 score.
@@ -269,7 +282,7 @@ class Evaluator:
             score2 += self._weights.move_cost * placement.total_inputs
             if score2 > best:
                 best = score2
-        return best if best > float("-inf") else move.score
+        return self._event_score(move) + best if best > float("-inf") else move.score
 
     def best_move(self, debug=False) -> Tuple[Move, float, int]:
         # Debug output needs the per-feature values, which only the reference path records.

@@ -97,12 +97,28 @@ impl Board {
     }
 }
 
+// Positions in _WEIGHT_ORDER.
+const LINES: usize = 0;
+const BURN: usize = 13;
+
 struct Params {
     weights: [f64; 14],
     move_cost: f64,
     burn_danger_height: i32,
     frames_per_cell: u32,
     period: u32,
+}
+
+impl Params {
+    /// Evaluator._burn_value, for the stack height after clearing.
+    fn burn(&self, lines: i32, height: i32) -> f64 {
+        let danger = self.burn_danger_height;
+        if (1..4).contains(&lines) && height < danger {
+            lines as f64 * ((danger - height) as f64 / danger as f64)
+        } else {
+            0.0
+        }
+    }
 }
 
 /// Lock `cells` at (x, y). Returns (v2 score without move_cost, lines cleared, resulting board).
@@ -178,13 +194,7 @@ fn place_and_score(board: &Board, cells: &Cells, x: i32, y: i32, params: &Params
     }
     let height = ROWS as i32 - top;
     let right_well = (b.info[last].peak - others_bottom).clamp(0, 4);
-    let danger = params.burn_danger_height;
     let lines = lines as i32;
-    let burn = if (1..4).contains(&lines) && height < danger {
-        lines as f64 * ((danger - height) as f64 / danger as f64)
-    } else {
-        0.0
-    };
 
     // Same order as _WEIGHT_ORDER.
     let values = [
@@ -201,7 +211,7 @@ fn place_and_score(board: &Board, cells: &Cells, x: i32, y: i32, params: &Params
         total.cells as f64,
         total.weighted_cells as f64,
         right_well as f64,
-        burn,
+        params.burn(lines, height),
     ];
     let mut score = 0.0;
     for (w, v) in params.weights.iter().zip(values) {
@@ -505,7 +515,12 @@ fn rank_moves(
                     })
                     .fold(f64::NEG_INFINITY, f64::max);
                 if best > f64::NEG_INFINITY {
-                    candidate.score = best;
+                    // Terms the final board no longer shows, see Evaluator._event_score.
+                    let peak = after.info.iter().map(|i| i.peak).min().unwrap_or(0);
+                    let events = params.weights[LINES] * candidate.lines as f64
+                        + params.weights[BURN] * params.burn(candidate.lines, ROWS as i32 - peak)
+                        + params.move_cost * candidate.lock.presses as f64;
+                    candidate.score = events + best;
                 }
             }
         }

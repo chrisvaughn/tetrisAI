@@ -164,6 +164,13 @@ def from_array(board: np.ndarray) -> BitBoard:
     return BitBoard(rows, cols, [_column_info(c) for c in cols], sum(_ROW_TRANSITIONS[r] for r in rows))
 
 
+def _burn(lines: int, height: int, danger_height: int) -> float:
+    """Evaluator._burn_value, for the stack height after clearing."""
+    if 0 < lines < 4 and height < danger_height:
+        return lines * ((danger_height - height) / danger_height)
+    return 0.0
+
+
 def place_and_score(
     board: BitBoard, cells: list, x: int, y: int, weights: tuple, burn_danger_height: int
 ) -> Tuple[float, int, BitBoard]:
@@ -226,9 +233,6 @@ def place_and_score(
                 deep_wells += 1
         left = peak
     right_well = max(0, min(4, peaks[last] - max(peaks[:last])))
-    burn = 0.0
-    if 0 < lines < 4 and height < burn_danger_height:
-        burn = lines * ((burn_danger_height - height) / burn_danger_height)
 
     values = (
         lines,
@@ -244,7 +248,7 @@ def place_and_score(
         cells_below,
         weighted_cells,
         right_well,
-        burn,
+        _burn(lines, height, burn_danger_height),
     )
     score = 0
     for weight, value in zip(weights, values):
@@ -340,6 +344,7 @@ def rank_candidates(
 ) -> List[Candidate]:
     """All considered moves for the current piece, best first (empty if it cannot lock anywhere)."""
     values = tuple(getattr(weights, name, 0.0) for name in _WEIGHT_ORDER)
+    weight_of = dict(zip(_WEIGHT_ORDER, values))
     move_cost = weights.move_cost
     frames_per_cell = state.frames_per_cell if state.frames_per_cell > 0 else 1
     period = input_period(state.ms_per_keypress)
@@ -373,7 +378,14 @@ def rank_candidates(
                     for lock in find_locks(after.rows, next_cells, next_rot, SPAWN_X, SPAWN_Y, frames_per_cell, period)
                 ]
                 if scores:
-                    candidates[i] = candidate._replace(score=max(scores))
+                    # Terms the final board no longer shows, see Evaluator._event_score.
+                    height = ROWS - min(peak for peak, *_ in after.info)
+                    events = (
+                        weight_of["lines"] * candidate.lines
+                        + weight_of["burn"] * _burn(candidate.lines, height, burn_danger_height)
+                        + move_cost * candidate.lock.presses
+                    )
+                    candidates[i] = candidate._replace(score=events + max(scores))
 
     candidates.sort(
         key=lambda c: (
