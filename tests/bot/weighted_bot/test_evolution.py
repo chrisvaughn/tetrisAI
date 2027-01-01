@@ -173,3 +173,30 @@ def test_stall_detection_allows_for_falling_scores(tmp_path, scores, stalled):
     ga = make_ga(tmp_path / "s.pkl", Fitness())
     ga.best_per_generation = [Genome(fitness=s) for s in scores]
     assert ga._is_stalled(20) is stalled
+
+
+def test_a_genome_is_validated_only_once(tmp_path):
+    ga = make_seeded_ga(tmp_path / "s.pkl", 1)
+    sets = len(ga.fitness.validation)
+    genomes = [Genome(Weights(holes=i), id=i) for i in range(6)]
+
+    assert ga._validated_best(genomes[:5]).fitness == 4
+    assert len(ga.fitness.played) == 5 * sets
+    top = ga._validated_best(genomes[1:])  # four known genomes and a new one
+    assert (top.id, top.fitness) == (5, 5)
+    assert len(ga.fitness.played) == 6 * sets
+
+
+@pytest.mark.parametrize("args, replayed", [({"a": 1}, False), ({"a": 2}, True)])
+def test_resumed_run_knows_its_validated_genomes(tmp_path, args, replayed):
+    """Unless it is resumed with other arguments, which may change how games are played."""
+    path = tmp_path / "s.pkl"
+    ga = make_seeded_ga(path, 1)
+    ga.command_args = {"a": 1}
+    best = ga.run()
+
+    resumed = make_seeded_ga(path, 1)
+    resumed.command_args = args
+    resumed.run(resume=True)
+    assert resumed._validated_best([best]).fitness == best.fitness
+    assert bool(resumed.fitness.played) is replayed

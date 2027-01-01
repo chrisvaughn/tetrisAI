@@ -2,7 +2,7 @@ import multiprocessing
 import os
 import pickle
 import random
-from dataclasses import dataclass, replace
+from dataclasses import astuple, dataclass, replace
 from typing import Callable, List, Optional, Tuple
 
 from progressbar import ETA, Bar, Percentage, ProgressBar
@@ -105,6 +105,7 @@ class GA:
         self.mutation_step = 0.4
         self.genome_count = 0
         self._last_restart_gen = 0
+        self._validated = {}  # validation score by weights; elites come back unchanged
 
     def create_initial(self) -> List[Genome]:
         genomes = []
@@ -162,14 +163,16 @@ class GA:
         A copy: the original may live on as an elite parent and be scored on other games.
         """
         candidates = best[: self.validate_n]
+        keys = [astuple(g.weights) for g in candidates]
+        new = {key: g.weights for key, g in zip(keys, candidates) if key not in self._validated}
         sets = self.game_seeds.validation()
-        totals = [0.0] * len(candidates)
-        for i, fitness in self._evaluate_all(
-            [(i, g.weights, seeds) for i, g in enumerate(candidates) for seeds in sets]
-        ):
-            totals[i] += fitness
-        top = max(range(len(candidates)), key=totals.__getitem__)
-        return replace(candidates[top], fitness=totals[top] / len(sets))
+        totals = dict.fromkeys(new, 0.0)
+        for key, fitness in self._evaluate_all([(key, w, seeds) for key, w in new.items() for seeds in sets]):
+            totals[key] += fitness
+        self._validated.update((key, total / len(sets)) for key, total in totals.items())
+        scores = [self._validated[key] for key in keys]
+        top = max(range(len(candidates)), key=scores.__getitem__)
+        return replace(candidates[top], fitness=scores[top])
 
     def select_best(self, genomes: List[Genome], gen: int, progress=True):
         # Each finished genome is checkpointed, so an interruption only loses the ones in flight.
@@ -274,6 +277,8 @@ class GA:
             self._last_restart_gen = getattr(save, "last_restart_gen", 0)
             # Saves from before game_seeds existed keep their fixed games, so their scores stay comparable.
             self.game_seeds = getattr(save, "game_seeds", None)
+            if self.game_seeds and saved_args == self.command_args:  # else the scores may be measured differently
+                self._validated = {astuple(g.weights): g.fitness for g in self.best_per_generation}
         else:
             genomes = self.create_initial()
             current = 1
