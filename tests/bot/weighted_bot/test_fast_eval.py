@@ -129,6 +129,21 @@ def test_best_move_with_lookahead_matches_reference(engine, make_board, beam_wid
             assert_same_move(ev)
 
 
+def test_lookahead_counts_what_the_first_move_did(engine):
+    """A clear by the current piece must cost as much as the same clear by the next piece."""
+    board = np.zeros((20, 10), dtype=int)
+    board[19, :6] = 1  # a flat I piece completes the row
+    i_piece = next(p for p in Tetrominoes if p.name == "i")
+    state = make_state(board, i_piece, i_piece)
+    for weights in (Weights(lines=-1.0), Weights(burn=-1.0)):
+        move = assert_same_move(evaluator(state, weights, lookahead=True))
+        assert (move.lines_completed, move.score) == (0, 0)
+    move = assert_same_move(evaluator(state, Weights(lines=1.0), lookahead=True))
+    assert move.score == 1
+    move = assert_same_move(evaluator(state, Weights(move_cost=-1.0), lookahead=True))
+    assert (move.input_sequence.count("noop"), move.score) == (len(move.input_sequence), 0)
+
+
 def test_lookahead_without_next_piece_matches_reference(engine):
     rng = random.Random(3)
     for piece in Tetrominoes:

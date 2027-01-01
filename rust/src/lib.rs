@@ -97,12 +97,28 @@ impl Board {
     }
 }
 
+// Positions in _WEIGHT_ORDER.
+const LINES: usize = 0;
+const BURN: usize = 13;
+
 struct Params {
     weights: [f64; 14],
     move_cost: f64,
     burn_danger_height: i32,
     frames_per_cell: u32,
     period: u32,
+}
+
+impl Params {
+    /// Evaluator._burn_value, for the stack height after clearing.
+    fn burn(&self, lines: i32, height: i32) -> f64 {
+        let danger = self.burn_danger_height;
+        if (1..4).contains(&lines) && height < danger {
+            lines as f64 * ((danger - height) as f64 / danger as f64)
+        } else {
+            0.0
+        }
+    }
 }
 
 /// Lock `cells` at (x, y). Returns (v2 score without move_cost, lines cleared, resulting board).
@@ -178,13 +194,7 @@ fn place_and_score(board: &Board, cells: &Cells, x: i32, y: i32, params: &Params
     }
     let height = ROWS as i32 - top;
     let right_well = (b.info[last].peak - others_bottom).clamp(0, 4);
-    let danger = params.burn_danger_height;
     let lines = lines as i32;
-    let burn = if (1..4).contains(&lines) && height < danger {
-        lines as f64 * ((danger - height) as f64 / danger as f64)
-    } else {
-        0.0
-    };
 
     // Same order as _WEIGHT_ORDER.
     let values = [
@@ -201,7 +211,7 @@ fn place_and_score(board: &Board, cells: &Cells, x: i32, y: i32, params: &Params
         total.cells as f64,
         total.weighted_cells as f64,
         right_well as f64,
-        burn,
+        params.burn(lines, height),
     ];
     let mut score = 0.0;
     for (w, v) in params.weights.iter().zip(values) {
@@ -505,7 +515,12 @@ fn rank_moves(
                     })
                     .fold(f64::NEG_INFINITY, f64::max);
                 if best > f64::NEG_INFINITY {
-                    candidate.score = best;
+                    // Terms the final board no longer shows, see Evaluator._event_score.
+                    let peak = after.info.iter().map(|i| i.peak).min().unwrap_or(0);
+                    let events = params.weights[LINES] * candidate.lines as f64
+                        + params.weights[BURN] * params.burn(candidate.lines, ROWS as i32 - peak)
+                        + params.move_cost * candidate.lock.presses as f64;
+                    candidate.score = events + best;
                 }
             }
         }
@@ -543,4 +558,170 @@ fn rank_moves(
 #[pymodule]
 fn tetris_fast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rank_moves, m)?)
+}
+
+// Checks of single functions. That whole moves match the Python versions is tested from
+// Python, in tests/bot/weighted_bot/test_fast_eval.py.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The I piece standing upright.
+    const UPRIGHT_I: Cells = [(0, 0), (1, 0), (2, 0), (3, 0)];
+    const LAST_COL: u32 = 1 << (COLS - 1);
+
+    /// A board with the given rows at the bottom ('#' is filled) and nothing above.
+    fn board(bottom_rows: &[&str]) -> Board {
+        let mut rows = [0; ROWS];
+        for (row, text) in rows[ROWS - bottom_rows.len()..].iter_mut().zip(bottom_rows) {
+            assert_eq!(text.len(), COLS);
+            for (c, cell) in text.chars().enumerate() {
+                if cell == '#' {
+                    *row |= 1 << c;
+                }
+            }
+        }
+        Board::new(rows)
+    }
+
+    /// Params where only the weight at `index` counts.
+    fn only(index: usize) -> Params {
+        let mut weights = [0.0; 14];
+        weights[index] = 1.0;
+        Params {
+            weights,
+            move_cost: 0.0,
+            burn_danger_height: 10,
+            frames_per_cell: 2,
+            period: 1,
+        }
+    }
+
+    #[test]
+    fn row_transitions_counts_changes_between_the_walls() {
+        assert_eq!(row_transitions(0), 2); // one at each wall
+        assert_eq!(row_transitions(FULL_ROW), 0);
+        for row in 0..=FULL_ROW {
+            let mut cells = vec![true];
+            cells.extend((0..COLS).map(|c| (row >> c) & 1 == 1));
+            cells.push(true);
+            let changes = cells.windows(2).filter(|pair| pair[0] != pair[1]).count();
+            assert_eq!(row_transitions(row), changes as i32, "row {row:010b}");
+        }
+    }
+
+    #[test]
+    fn sum_of_bits_adds_bit_positions() {
+        assert_eq!(sum_of_bits(0), 0);
+        assert_eq!(sum_of_bits(0b1), 0);
+        assert_eq!(sum_of_bits(0b101010), 1 + 3 + 5);
+        assert_eq!(sum_of_bits(ALL_ROWS), (0..20).sum::<i32>());
+    }
+
+    #[test]
+    fn empty_column_peaks_at_the_floor() {
+        let c = Column::new(0);
+        assert_eq!((c.peak, c.holes, c.cells), (ROWS as i32, 0, 0));
+    }
+
+    #[test]
+    fn full_column_has_no_holes() {
+        let c = Column::new(ALL_ROWS);
+        assert_eq!((c.peak, c.holes, c.weighted_holes), (0, 0, 0));
+        assert_eq!((c.cells, c.weighted_cells), (19, (1..20).sum::<i32>()));
+    }
+
+    #[test]
+    fn column_measures_holes_and_cells_below_the_peak() {
+        // Filled at rows 15, 17 and 19, so rows 16 and 18 are holes.
+        let c = Column::new(1 << 15 | 1 << 17 | 1 << 19);
+        assert_eq!((c.peak, c.holes, c.weighted_holes), (15, 2, 16 + 18));
+        assert_eq!((c.cells, c.weighted_cells), (2, 17 + 19));
+    }
+
+    #[test]
+    fn new_board_has_matching_row_and_column_masks() {
+        let b = board(&["#.........", "##.......#"]);
+        for r in 0..ROWS {
+            for c in 0..COLS {
+                assert_eq!((b.rows[r] >> c) & 1, (b.cols[c] >> r) & 1, "row {r}, column {c}");
+            }
+        }
+        assert_eq!(b.cols[0], 1 << 18 | 1 << 19);
+        assert_eq!((b.info[0].peak, b.info[1].peak, b.info[2].peak), (18, 19, 20));
+        assert_eq!(b.transitions, 20 * 2); // each of these rows has two, like an empty one
+    }
+
+    #[test]
+    fn placing_a_piece_clears_full_lines_and_keeps_the_original() {
+        for n in 0..=4 {
+            let before = board(&vec!["#########."; n]);
+            let rows = before.rows;
+            let (score, lines, after) = place_and_score(&before, &UPRIGHT_I, 9, 16, &only(LINES));
+
+            assert_eq!(lines, n as i32);
+            assert_eq!(score, n as f64);
+            assert_eq!(before.rows, rows, "the board passed in must not change");
+
+            // What is left of the piece drops to the floor.
+            let mut expected = [0; ROWS];
+            expected[16 + n..].fill(LAST_COL);
+            assert_eq!(after.rows, expected);
+        }
+    }
+
+    #[test]
+    fn lines_above_a_cleared_one_move_down() {
+        let before = board(&["#.........", "#########.", "##........"]);
+        let (_, lines, after) = place_and_score(&before, &UPRIGHT_I, 9, 16, &only(LINES));
+        assert_eq!(lines, 1);
+        assert_eq!(after.rows, board(&[".........#", "#........#", "##.......#"]).rows);
+    }
+
+    #[test]
+    fn updated_board_equals_one_built_from_scratch() {
+        for before in [board(&["#.#.#.#.#.", "##.####..#"]), board(&["#########."])] {
+            for x in [1, 4, 9] {
+                let (_, _, after) = place_and_score(&before, &UPRIGHT_I, x, 14, &only(LINES));
+                let fresh = Board::new(after.rows);
+                assert_eq!(after.cols, fresh.cols);
+                assert_eq!(after.transitions, fresh.transitions);
+                let info = |b: &Board| {
+                    b.info
+                        .map(|i| (i.peak, i.holes, i.weighted_holes, i.cells, i.weighted_cells))
+                };
+                assert_eq!(info(&after), info(&fresh));
+            }
+        }
+    }
+
+    #[test]
+    fn cells_above_the_board_are_dropped() {
+        let (_, _, after) = place_and_score(&board(&[]), &UPRIGHT_I, 0, -2, &only(LINES));
+        assert_eq!(after.cols[0], 0b11);
+    }
+
+    #[test]
+    fn burn_counts_one_to_three_lines_and_fades_with_height() {
+        let params = only(BURN); // danger height 10
+        for (lines, height, expected) in [
+            (0, 0, 0.0),
+            (1, 0, 1.0),
+            (2, 0, 2.0),
+            (3, 0, 3.0),
+            (4, 0, 0.0), // a tetris is never a burn
+            (2, 5, 1.0), // halfway to the danger height
+            (2, 10, 0.0),
+            (2, 15, 0.0),
+        ] {
+            assert_eq!(params.burn(lines, height), expected, "{lines} lines at height {height}");
+        }
+    }
+
+    #[test]
+    fn burn_weight_applies_to_the_height_after_clearing() {
+        let before = board(&["#########."]);
+        let (score, _, _) = place_and_score(&before, &UPRIGHT_I, 9, 16, &only(BURN));
+        assert_eq!(score, 0.7); // one line, 3 rows left of 10
+    }
 }
