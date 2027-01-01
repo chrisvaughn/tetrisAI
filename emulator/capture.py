@@ -74,9 +74,12 @@ class CaptureController:
 
 
 class Capture:
-    # window offsets to ignore
-    titlebar = 25
-    buffer_y = 20
+    # Heights, in points, of the FCEUX 2.8.1 window parts around the game picture.
+    top_bars = 53  # title bar and menu bar
+    status_bar = 22
+    # The image row where the game picture starts. The templates and the vision offsets were made
+    # from captures that had the menu bar above it; those rows are left black now.
+    picture_top = 14
 
     def __init__(self, emulator_name, fps=50):
         self.fps = fps
@@ -127,18 +130,16 @@ class Capture:
                 return None
 
             mon = {
-                "top": self.location["y"] + Capture.titlebar,
+                "top": self.location["y"] + Capture.top_bars,
                 "left": self.location["x"],
                 "width": self.location["width"],
-                "height": self.location["height"] - Capture.titlebar,
+                "height": self.location["height"] - Capture.top_bars - Capture.status_bar,
             }
 
-            img = sct.grab(mon)
-            img = np.array(img)
-            if img.shape[0] < 240:
+            rows = shape[0] - Capture.picture_top
+            if mon["height"] < rows:
                 return None
-
-            if img.shape[0] > 240:
-                img = cv2.resize(img, (256, 240), interpolation=cv2.INTER_AREA)
-            img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            picture = cv2.cvtColor(np.array(sct.grab(mon)), cv2.COLOR_BGR2GRAY)
+            img = np.zeros(shape, dtype=dtype)
+            img[Capture.picture_top :] = cv2.resize(picture, (shape[1], rows), interpolation=cv2.INTER_AREA)
             return img

@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from bot import RandomBot, WeightedBot, by_mode, get_pool, shutdown_pool
+from bot.weighted_bot import fast_eval
 from emulator.nes_targeting import target_for
 from tetris import Board, GameState, Tetrominoes, frames_per_cell_by_level
 from tetris.constants import MS_PER_FRAME
@@ -144,6 +145,10 @@ def main(args):
     )
     print(f"Using bot: {bot.name}")
     print(f"Bot stats: {bot.get_stats()}")
+    if args.bot_model != "Random":
+        # Only these need the original scoring code; in-memory games ignore --debug when choosing moves.
+        slow = args.scoring == "v1" or (args.debug and args.emulator)
+        print(f"Move evaluation: {'Python (original, slow)' if slow else fast_eval.engine()}")
     if args.emulator:
         run_with_emulator(args, bot)
     else:
@@ -313,6 +318,8 @@ def _run_with_emulator(args, bot, emulator):
                 gs.board.print()
                 print_board_diff(expected_state.board, gs.board)
                 print("\n")
+            # Only needed here: the preview changes when a new piece appears.
+            gs.next_piece = detector.detect_next_piece()
             # Plan from the current detected state; the closed-loop bridge steers reactively,
             # so a few frames of planning latency is fine (it adjusts every frame).
             bot.update_state(gs)
