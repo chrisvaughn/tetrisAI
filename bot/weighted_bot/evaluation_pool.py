@@ -15,8 +15,9 @@ def _genome_worker_init(fitness_fn):
     _genome_fitness_fn = fitness_fn
 
 
-def _evaluate_genome(weights):
-    return _genome_fitness_fn(weights)
+def evaluate(fitness_fn, weights, seeds=None):
+    """`seeds` are the games to play; None leaves that to the fitness function."""
+    return fitness_fn(weights) if seeds is None else fitness_fn(weights, seeds)
 
 
 def get_pool(parallel=4):
@@ -37,6 +38,6 @@ def shutdown_pool():
 
 
 def _evaluate_indexed_genome(item):
-    """Like _evaluate_genome, but returns (index, fitness) so results can arrive in any order."""
-    index, weights = item
-    return index, _evaluate_genome(weights)
+    """Returns (index, fitness) so results can arrive in any order."""
+    index, weights, seeds = item
+    return index, evaluate(_genome_fitness_fn, weights, seeds)

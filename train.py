@@ -2,13 +2,14 @@
 import argparse
 import os
 import pickle
-from random import randint
+from random import randrange
 
 import numpy as np
 
 from bot import GA, RandomBot, WeightedBot, Weights
 from bot.weighted_bot import fast_eval
 from bot.weighted_bot.defined_weights import by_mode as defined_weights_by_mode
+from bot.weighted_bot.evolution import GameSeeds
 from tetris import Board, Game, GameState, Piece, frames_per_cell_by_level
 from tetris.game import score_by_number_of_lines_cleared
 from tetris.nes_rng import generate_piece_list
@@ -40,8 +41,17 @@ class GenomeFitness:
         self.fitness_fraction = fitness_fraction
         self.soft_drop_score = soft_drop_score
         self.consistency = consistency
+        self._seeds = None
 
-    def __call__(self, weights):
+    def _games(self, seeds):
+        if seeds is None:
+            return self.piece_lists
+        if seeds != self._seeds:  # one set is kept, it is reused for every genome of a generation
+            self._seeds = seeds
+            self.piece_lists = [generate_piece_list(1000, seed) for seed in seeds]
+        return self.piece_lists
+
+    def __call__(self, weights, seeds=None):
         bot = create_bot(
             self.bot_model,
             weights=weights,
@@ -51,7 +61,7 @@ class GenomeFitness:
             beam_width=self.beam_width,
         )
         results = []
-        for piece_list in self.piece_lists:
+        for piece_list in self._games(seeds):
             result = simulate_game(bot, piece_list, max_lines=self.max_lines, soft_drop_score=self.soft_drop_score)
             results.append(result[self.result_key])
         results = sorted(results)
@@ -85,17 +95,23 @@ def main(args):
         filename = os.path.join("saves", f"save_{args.fitness_method}.pkl")
     os.makedirs(os.path.dirname(filename) or ".", exist_ok=True)
 
-    piece_lists = []
+    game_seeds = GameSeeds(randrange(1 << 32), args.num_iterations)
+    piece_lists = None
     if os.path.isfile(filename):
         # Save files are written by this same process — trusted local data only.
         with open(filename, "rb") as f:
             save = pickle.load(f)
-        piece_lists = getattr(save, "piece_lists", None) or []
-        if piece_lists:
-            print(f"Using {len(piece_lists)} piece lists from save file")
-    if not piece_lists:
-        for i in range(args.num_iterations):
-            piece_lists.append(generate_piece_list(1000, randint(0, 10000000)))
+        game_seeds = getattr(save, "game_seeds", None)
+        if game_seeds is None:
+            piece_lists = getattr(save, "piece_lists", None)
+            if not piece_lists:
+                raise SystemExit(f"{filename} does not contain the games it was trained on, use another --save-file")
+            print(f"Save file uses a fixed set of games: every generation plays the same {len(piece_lists)}")
+    if game_seeds is not None:
+        print(
+            f"New games every generation: {game_seeds.games_per_set} per genome, best genomes validated on "
+            f"{game_seeds.games_per_set * game_seeds.validation_sets} fixed games"
+        )
 
     max_lines = args.max_lines or None
 
@@ -154,6 +170,7 @@ def main(args):
         seed_noise=args.seed_noise,
         restart_noise=args.restart_noise,
         restart_random_count=args.restart_random_count,
+        game_seeds=game_seeds,
     )
     best = ga.run(resume=True)
     print("All Done")
