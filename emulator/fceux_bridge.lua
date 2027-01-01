@@ -40,7 +40,6 @@
 
 local CMD_FILE = "/tmp/fceux_tetris_cmd"
 local ACK_FILE = "/tmp/fceux_tetris_ack"
-local LEVEL_FILE = "/tmp/fceux_tetris_level" -- current level, rewritten when it changes
 local DEBUG_FILE = "/tmp/fceux_tetris_debug.log"
 local STEER_DEBUG = false -- set true to trace steering to DEBUG_FILE (per-frame piece state)
 
@@ -78,7 +77,6 @@ local RAM_PIECE_X = 0x0060 -- current piece pivot column
 local RAM_PIECE_Y = 0x0061 -- current piece pivot row
 local RAM_ORIENT = 0x0042 -- orientation id (0-18; 0x13=19 sentinel)
 local RAM_NEXT = 0x00BF -- next-piece id (changes when a piece locks)
-local RAM_LEVEL = 0x0064 -- level number (raw byte, not BCD)
 local PLAY_CONTROLLABLE = 1 -- $0048 value while the piece is falling/controllable
 local MOVE_PERIOD = 1 -- release frames between taps (press 1 + release 1 = 1 move / 2 frames)
 local prev_play = PLAY_CONTROLLABLE -- previous frame's play state, for spawn detection
@@ -443,22 +441,7 @@ local function on_frame()
     end
 end
 
-local reported_level = nil
-
--- Python plans with the fall speed of this level.
-local function report_level()
-    local level = memory.readbyte(RAM_LEVEL)
-    if level == reported_level then return end
-    local f = io.open(LEVEL_FILE .. ".tmp", "w")
-    if not f then return end
-    f:write(level .. "\n")
-    f:close()
-    os.rename(LEVEL_FILE .. ".tmp", LEVEL_FILE)
-    reported_level = level
-end
-
 local function on_frame_after()
-    pcall(report_level)
     local ok, err = pcall(steer_decide)
     if not ok then
         print("TetrisAI bridge error (after): " .. tostring(err))

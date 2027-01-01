@@ -1,5 +1,6 @@
 from typing import Tuple, Union
 
+import cv2
 import numpy as np
 
 from tetris import Board, Piece, Tetrominoes
@@ -19,6 +20,7 @@ _LOCK_CONFIRMATION_FRAMES = 2
 NESTOPIA_OFFSETS = {
     "board": (47, 209, 95, 176),
     "next_piece": (111, 143, 191, 223),
+    "level": (168, 176, 208, 224),
 }
 FCEUX_OFFSETS = {
     # 160×80 px gives exactly 8×8 px per NES tile — no fractional rounding that
@@ -26,7 +28,37 @@ FCEUX_OFFSETS = {
     # adjacent tile's bright top-border pixel lands inside a cell's inner region.
     "board": (55, 215, 95, 175),
     "next_piece": (119, 151, 191, 223),
+    "level": (176, 184, 208, 224),
 }
+
+# The digits 0-9 of the game's font, one byte per row of 8 pixels.
+_DIGIT_ROWS = [
+    "384cc6c6c6643800",
+    "1838181818187e00",
+    "7cc60e3c78e0fe00",
+    "7e0c183c06c67c00",
+    "1c3c6cccfe0c0c00",
+    "fcc0fc0606c67c00",
+    "3c60c0fcc6c67c00",
+    "fec60c1830303000",
+    "7cc6c67cc6c67c00",
+    "7cc6c67e060c7800",
+]
+_DIGITS = [
+    np.unpackbits(np.frombuffer(bytes.fromhex(rows), dtype=np.uint8)).reshape(8, 8) * np.uint8(255)
+    for rows in _DIGIT_ROWS
+]
+# Captures can be off by half a pixel, so digits are compared enlarged and slightly blurred.
+_DIGIT_SCALE = 4
+
+
+def _enlarge(image: np.ndarray) -> np.ndarray:
+    return cv2.resize(image, None, fx=_DIGIT_SCALE, fy=_DIGIT_SCALE, interpolation=cv2.INTER_LINEAR)
+
+
+_DIGIT_TEMPLATES = [cv2.GaussianBlur(_enlarge(digit), (0, 0), _DIGIT_SCALE / 2) for digit in _DIGITS]
+_DIGIT_MIN_MATCH = 0.8  # correlation with the template, 1.0 is identical
+_DIGIT_MIN_LEAD = 0.03  # over the second best digit
 
 
 class Detectorist:
@@ -35,6 +67,7 @@ class Detectorist:
             offsets = NESTOPIA_OFFSETS
         self._board_region: Tuple[int, int, int, int] = offsets["board"]
         self._next_piece_region: Tuple[int, int, int, int] = offsets["next_piece"]
+        self._level_region: Tuple[int, int, int, int] = offsets["level"]
         self.image: Union[np.ndarray, None] = None
         self._board: Union[Board, None] = None
         self._current_piece: Union[Piece, None] = None
@@ -106,6 +139,21 @@ class Detectorist:
                 break
         self._next_piece = next_piece
         return next_piece
+
+    def detect_level(self) -> Union[int, None]:
+        """The level number on the screen, or None if it cannot be read. The game only shows it
+        correctly up to 29."""
+        if self.image is None:
+            raise Exception("image shouldn't be None")
+        y0, y1, x0, x1 = self._level_region
+        level = 0
+        for left in range(x0, x1, 8):
+            # One pixel of room on each side, as captures can be slightly shifted.
+            digit = _read_digit(self.image[y0 - 1 : y1 + 1, left - 1 : left + 9])
+            if digit is None:
+                return None
+            level = level * 10 + digit
+        return level
 
     def _locking_piece_id(self) -> int:
         """Piece-type id of the piece currently being locked (the most recently
@@ -238,6 +286,17 @@ class Detectorist:
 
         piece_array, at_x = _prune_piece_array(piece_array)
         return piece_array, at_x, at_y
+
+
+def _read_digit(image: np.ndarray) -> Union[int, None]:
+    if np.ptp(image) < pixel_threshold_black:
+        return None  # nothing there
+    enlarged = _enlarge(image)
+    scores = [cv2.matchTemplate(enlarged, t, cv2.TM_CCOEFF_NORMED).max() for t in _DIGIT_TEMPLATES]
+    second, best = np.sort(scores)[-2:]
+    if best < _DIGIT_MIN_MATCH or best - second < _DIGIT_MIN_LEAD:
+        return None
+    return int(np.argmax(scores))
 
 
 def _prune_piece_array(piece_array: np.ndarray) -> Tuple[np.ndarray, int]:
