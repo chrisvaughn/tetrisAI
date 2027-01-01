@@ -4,6 +4,7 @@ import cv2
 import numpy as np
 import pytest
 
+from tetris import Board, GameState, Tetrominoes
 from vision import FCEUX_OFFSETS, Detectorist, detect
 
 cur_dir = os.path.dirname(os.path.abspath(__file__))
@@ -285,3 +286,63 @@ def test_numbers_are_none_when_unreadable():
 def test_line_counter(readings, counted):
     counter = detect.LineCounter()
     assert [counter.update(reading) for reading in readings] == counted
+
+
+def test_numbers_are_read_again_only_when_they_change(monkeypatch):
+    read = []
+    original = detect._read_digit
+    monkeypatch.setattr(detect, "_read_digit", lambda image: read.append(1) or original(image))
+    detector = _detector(_screen_showing("19", FCEUX_OFFSETS["level"]))
+    assert [detector.detect_level(), detector.detect_level()] == [19, 19]
+    assert len(read) == 2  # two digits, once
+    detector.image = _screen_showing("20", FCEUX_OFFSETS["level"])
+    assert detector.detect_level() == 20
+
+
+def _screen_with(board, piece=None):
+    image = np.zeros((240, 256), dtype=np.uint8)
+    cells = list(zip(*np.nonzero(board)))
+    if piece is not None:
+        x, y = piece.zero_based_corner_xy
+        cells += [(y + cy, x + cx) for cy, cx in piece.cell_tuples]
+    top, _, left, _ = FCEUX_OFFSETS["board"]
+    for row, col in cells:
+        image[top + 8 * row : top + 8 * row + 7, left + 8 * col : left + 8 * col + 7] = 180
+    return image
+
+
+@pytest.mark.parametrize("frames_per_row", [1, 2, 3, 6])
+@pytest.mark.parametrize("height", [0, 8, 12])
+def test_new_piece_is_found_on_its_first_picture(frames_per_row, height):
+    """Every frame the bot learns of a piece later is a frame less to move it."""
+    board = np.zeros((20, 10), dtype=int)
+    board[20 - height :, :9] = 1
+    board[20 - height :, 2] = 0  # a second gap, so that no line is full
+    state = GameState()
+    state.board = Board(board.copy())
+    detector, seen = Detectorist(FCEUX_OFFSETS), GameState()
+    detector.update(_screen_with(state.board.board))
+
+    def new_piece(image):
+        detector.update(image)
+        seen.update(detector.board, detector.current_piece, None)
+        return seen.new_piece()
+
+    for i, spawned in enumerate(Tetrominoes):
+        piece = spawned.clone()
+        piece.set_position(6, 1)
+        before = state.board.board.copy()
+        state.update(state.board, piece, None)
+        assert new_piece(_screen_with(before, piece)), spawned.name
+        assert detector.current_piece.name == spawned.name
+        assert np.array_equal(detector.board.board, before)
+        # Spread the pieces out, so that the stack stays below the top.
+        for _ in range(4):
+            state.move_left() if i % 3 == 0 else state.move_right() if i % 3 == 1 else None
+        while True:
+            for _ in range(frames_per_row):
+                assert not new_piece(_screen_with(state.board.board, piece))
+            if not state.move_down():
+                break
+        for _ in range(10):  # the pause before the next piece
+            assert not new_piece(_screen_with(state.board.board))

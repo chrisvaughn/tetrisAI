@@ -30,7 +30,7 @@ def main():
     name = sys.argv[1]
     out_path = os.path.join(TEMPLATES_DIR, f"{name}.png")
 
-    capturer = Capture(EMULATOR_NAME, fps=30)
+    capturer = Capture(EMULATOR_NAME)
     print(f"Watching '{EMULATOR_NAME}' window.")
     print(f"Navigate to the '{name}' screen, then press Enter to capture.")
 

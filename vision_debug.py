@@ -96,7 +96,7 @@ def draw_board_panel(detector: Detectorist) -> np.ndarray:
 
 def main(emulator_name: str):
     offsets = FCEUX_OFFSETS if "fceux" in emulator_name.lower() else NESTOPIA_OFFSETS
-    capturer = Capture(emulator_name, fps=30)
+    capturer = Capture(emulator_name)
     detector = Detectorist(offsets)
 
     print(f"Watching '{emulator_name}' window. Press Q to quit.")

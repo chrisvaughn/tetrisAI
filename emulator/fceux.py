@@ -7,7 +7,7 @@ import time
 import cv2
 import numpy as np
 
-from emulator.capture import CaptureController
+from emulator.capture import Capture
 
 FCEUX_NAME = "fceux"
 FCEUX_PATH = "fceux"  # must be on PATH, or set to absolute path
@@ -66,16 +66,22 @@ class FCEUXEmulator:
 
         lua_script = os.path.join(dir_path, "fceux_bridge.lua")
 
-        self.capturer = CaptureController(FCEUX_NAME, 60, False)
+        self.capturer = Capture(FCEUX_NAME)
         self.process = self._launch(lua_script, music, level, sound, manual_start)
 
     # ------------------------------------------------------------------
     # IPC
     # ------------------------------------------------------------------
 
-    def _send_command(self, cmd: str, timeout: float = ACK_TIMEOUT) -> bool:
-        with open(CMD_FILE, "w") as f:
+    def _write_command(self, cmd: str):
+        """Atomic, so that the bridge never reads (and then deletes) a file that is still empty."""
+        tmp = CMD_FILE + ".tmp"
+        with open(tmp, "w") as f:
             f.write(cmd + "\n")
+        os.replace(tmp, CMD_FILE)
+
+    def _send_command(self, cmd: str, timeout: float = ACK_TIMEOUT) -> bool:
+        self._write_command(cmd)
 
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -158,13 +164,9 @@ class FCEUXEmulator:
         Fire-and-forget: we do NOT block on an ack. The bridge steers autonomously, so a
         stuck/late ack must never freeze us — otherwise the NES keeps dropping pieces
         uncontrolled during the wait and cascades to a top-out. A rare dropped command just
-        means one unsteered piece; the next piece's target self-corrects. The command file
-        is written atomically (temp + rename) so the bridge never reads a partial line."""
+        means one unsteered piece; the next piece's target self-corrects."""
         wps = ",".join(f"{py}={oid}/{px}" for py, oid, px in waypoints)
-        tmp = CMD_FILE + ".tmp"
-        with open(tmp, "w") as f:
-            f.write(f"steer:{frames_per_row}:{wps}\n")
-        os.replace(tmp, CMD_FILE)
+        self._write_command(f"steer:{frames_per_row}:{wps}")
 
     def drop_on(self):
         if not self._dropping:
@@ -176,10 +178,9 @@ class FCEUXEmulator:
             self._send_command("release:down")
             self._dropping = False
 
-    def get_latest_image(self):
-        if self.capturer.has_new_image():
-            return self.capturer.latest_image()
-        return None
+    def get_latest_image(self, timeout: float = 0.1):
+        """Waits for the next picture of the game. None if there is none in time."""
+        return self.capturer.latest_image(timeout)
 
     def destroy(self):
         self.capturer.stop()
@@ -195,7 +196,7 @@ class FCEUXEmulator:
     # ------------------------------------------------------------------
 
     def _current_screen(self) -> np.ndarray:
-        return self.capturer.latest_image()
+        return self.capturer.get_screenshot()
 
     def _load_template(self, name: str) -> np.ndarray | None:
         path = os.path.join(dir_path, "templates", f"{name}.png")
@@ -220,7 +221,7 @@ class FCEUXEmulator:
         last_report = time.time()
         best = 0.0
         while time.time() < deadline:
-            screen = self.capturer.latest_image()
+            screen = self._current_screen()
             if screen is None:
                 time.sleep(0.05)
                 continue

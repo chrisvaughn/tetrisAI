@@ -328,7 +328,8 @@ and the reference path uses `search.py`.
 
 With `--emulator` flag, the system:
 
-1. Captures the screen from FCEUX
+1. Captures the FCEUX window with ScreenCaptureKit (`emulator/capture.py`), which hands over each picture as soon
+   as it is shown. The terminal needs the Screen Recording permission
 2. Uses the vision system to detect the board, current piece, preview, level and lines. The bot must decide from the
    screen only, so that it could also play a real NES; only the bridge's steering reads NES memory
 3. Plans the placement when a new piece appears

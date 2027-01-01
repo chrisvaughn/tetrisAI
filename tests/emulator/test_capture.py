@@ -1,42 +1,87 @@
-"""The capture loop must survive an emulator that is slow to open its window (no emulator needed)."""
+"""The capture without an emulator: following the window, and handing over pictures."""
 
+import threading
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-pytest.importorskip("Cocoa", reason="emulator deps are macOS-only (uv sync --extra macOS)")
+pytest.importorskip("ScreenCaptureKit", reason="emulator deps are macOS-only (uv sync --extra macOS)")
 
 from emulator import capture  # noqa: E402
 
-
-def run_capture(monkeypatch, images, parent_alive=True):
-    """Runs the loop until it gives up; `images` are what the screen shows. Returns (frames sent, images left)."""
-    images = list(images)
-
-    class FakeCapture:
-        def __init__(self, *args):
-            pass
-
-        @property
-        def next_image(self):
-            return images.pop(0)
-
-    sent = []
-    monkeypatch.setattr(capture, "Capture", FakeCapture)
-    monkeypatch.setattr(capture.signal, "signal", lambda *args: None)
-    monkeypatch.setattr(capture, "parent_process", lambda: SimpleNamespace(is_alive=lambda: parent_alive))
-    memory = SimpleNamespace(buf=bytearray(capture.shape[0] * capture.shape[1]))
-    capture.capture_latest_image_into_shared_memory(1000, "fceux", memory, SimpleNamespace(put=sent.append))
-    return len(sent), len(images)
+PICTURE = np.full((400, 500), 200, dtype=np.uint8)
 
 
-PICTURE = np.ones(capture.shape, dtype=capture.dtype)
+def window(number, width, height):
+    size = SimpleNamespace(width=width, height=height)
+    return SimpleNamespace(windowID=lambda: number, frame=lambda: SimpleNamespace(size=size))
 
 
-def test_waits_for_a_window_that_opens_late_and_stops_when_it_closes(monkeypatch):
-    assert run_capture(monkeypatch, [None, None, None, PICTURE, PICTURE, None, PICTURE]) == (2, 1)
+@pytest.fixture
+def make_capture(monkeypatch):
+    """Returns a function that makes a Capture which finds the given windows, one per check, and the
+    list of streams it started."""
+
+    def make(windows):
+        windows = list(windows)
+        started = []
+        all_seen = threading.Event()
+
+        def find_window(self):
+            if not windows:
+                all_seen.set()
+                self._stopped.set()
+                return None
+            return windows.pop(0)
+
+        def start_stream(self, found, width, height):
+            self._stream = (found.windowID(), width, height)
+            started.append(self._stream)
+
+        def stop_stream(self):
+            self._stream = None
+
+        monkeypatch.setattr(capture.Capture, "window_check_interval", 0)
+        monkeypatch.setattr(capture.Capture, "_find_window", find_window)
+        monkeypatch.setattr(capture.Capture, "_start_stream", start_stream)
+        monkeypatch.setattr(capture.Capture, "_stop_stream", stop_stream)
+        made = capture.Capture("fceux")
+        assert all_seen.wait(5)
+        made._watcher.join(5)
+        return made, started
+
+    return make
 
 
-def test_stops_waiting_when_the_game_process_is_gone(monkeypatch):
-    assert run_capture(monkeypatch, [None, PICTURE], parent_alive=False) == (0, 1)
+def test_waits_for_the_window_and_follows_its_size(make_capture):
+    growing, open_ = window(7, 505, 481), window(7, 499, 475)
+    _, started = make_capture([None, None, growing, open_, open_, None, open_])
+    assert started == [(7, 505, 481), (7, 499, 475), (7, 499, 475)]
+
+
+def test_each_picture_is_returned_once(make_capture):
+    made, _ = make_capture([])
+    assert made.latest_image(timeout=0) is None
+    made._stream = "current"
+    made._receive("current", PICTURE)
+    image = made.latest_image(timeout=0)
+    assert image.shape == capture.shape
+    assert not image[: capture.Capture.picture_top].any()
+    assert (image[capture.Capture.picture_top :] == 200).all()
+    assert made.latest_image(timeout=0) is None
+    assert made.get_screenshot() is image
+
+
+def test_waiting_ends_when_a_picture_arrives(make_capture):
+    made, _ = make_capture([])
+    made._stream = "current"
+    threading.Timer(0.05, made._receive, ("current", PICTURE)).start()
+    assert made.latest_image(timeout=5) is not None
+
+
+def test_pictures_of_an_old_window_size_are_ignored(make_capture):
+    made, _ = make_capture([])
+    made._stream = "current"
+    made._receive("before the resize", PICTURE)
+    assert made.latest_image(timeout=0) is None

@@ -105,6 +105,7 @@ class Detectorist:
         self._locked_piece_board = np.zeros((Board.rows, Board.columns), dtype=int)
         self._prev_piece_candidates: Union[np.ndarray, None] = None
         self._no_movement_frames: int = 0
+        self._numbers: dict = {}  # region -> (its pixels, the number read from them)
 
     @property
     def board(self) -> Board:
@@ -177,6 +178,16 @@ class Detectorist:
     def _read_number(self, region: Tuple[int, int, int, int]) -> Union[int, None]:
         if self.image is None:
             raise Exception("image shouldn't be None")
+        y0, y1, x0, x1 = region
+        # Reading takes longer than finding the piece, and the numbers rarely change.
+        pixels = self.image[y0 - 1 : y1 + 1, x0 - 1 : x1 + 1]
+        known = self._numbers.get(region)
+        if known is None or not np.array_equal(known[0], pixels):
+            known = (pixels.copy(), self._recognize_number(region))
+            self._numbers[region] = known
+        return known[1]
+
+    def _recognize_number(self, region: Tuple[int, int, int, int]) -> Union[int, None]:
         y0, y1, x0, x1 = region
         number = 0
         for left in range(x0, x1, 8):
