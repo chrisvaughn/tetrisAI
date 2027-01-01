@@ -45,7 +45,9 @@ MS_PER_KEYPRESS = 44.0
 MS_PER_KEYPRESS_FCEUX = 33.0
 
 # Frames from a piece appearing on FCEUX until the first button press moves it: capturing the
-# screen, recognising the piece and sending the target. Measured at 4 to 6. Keep it even: at two
+# screen, recognising the piece and sending the target. Targets arrive 2 to 3 frames after the piece,
+# and a press takes effect a frame later. Planning for less misses moves on a tall stack at level 29,
+# and 4 still lands them all when a target arrives on frame 3. Keep it even: at two
 # frames per row, the bridge presses on the first frame of a row, and with an odd delay the search
 # plans presses on the second, so late slides miss.
 REACTION_FRAMES_FCEUX = 4

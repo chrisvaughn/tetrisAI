@@ -12,7 +12,7 @@ dependencies = [
 [project.optional-dependencies]
 macOS = [
     "pyobjc-framework-Quartz>=10",
-    "mss>=9",
+    "pyobjc-framework-ScreenCaptureKit>=10",
 ]
 
 # Rust move evaluation; needs a Rust toolchain. Without it the Python version is used.

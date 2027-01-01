@@ -321,12 +321,13 @@ def _run_with_emulator(args, bot, emulator, switch=None):
         _loop_start = time.time()
         screen = emulator.get_latest_image()
         if screen is None:
-            time.sleep(0.01)
             _screen_wait_time += time.time() - _loop_start
             continue
         detector.update(screen)
         if detector.board.game_over():
             break
+        # Read on every picture, so that a change is already known when the next piece appears.
+        shown_level, shown_lines = detector.detect_level(), detector.detect_lines()
 
         if args.debug:
             _diag_frame += 1
@@ -363,14 +364,13 @@ def _run_with_emulator(args, bot, emulator, switch=None):
                 print("\n")
             # The level only goes up, and the game shows nonsense after 29. The first piece also corrects
             # a game that was started by hand on another level.
-            shown_level = detector.detect_level()
             if shown_level is not None and (shown_level > level or (move_count == 0 and shown_level != level)):
                 level = shown_level
                 gs.frames_per_cell = frames_per_cell_by_level.get(level, 1)
                 print(f"Level {level}")
-            shown_lines = line_counter.update(detector.detect_lines())
+            line_counter.update(shown_lines)
             if switch is not None:
-                switch.update(shown_lines)
+                switch.update(line_counter.lines)
             # Only needed here: the preview changes when a new piece appears.
             gs.next_piece = detector.detect_next_piece()
             # Plan from the current detected state. The search leaves out placements that can only be

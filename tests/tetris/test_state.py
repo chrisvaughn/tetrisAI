@@ -3,7 +3,7 @@ from tetris import Board, GameState, Tetrominoes
 
 def test_I():
     board = Board()
-    cp = Tetrominoes[0]
+    cp = Tetrominoes[0].clone()
     cp.set_position(5, 1)
     gs = GameState()
     gs.update(board, cp, None)

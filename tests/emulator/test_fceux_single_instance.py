@@ -20,7 +20,7 @@ def isolated(tmp_path, monkeypatch):
         raise AssertionError("tried to start the emulator")
 
     monkeypatch.setattr(fceux.FCEUXEmulator, "_launch", no_launch)
-    monkeypatch.setattr(fceux, "CaptureController", no_launch)
+    monkeypatch.setattr(fceux, "Capture", no_launch)
 
 
 def test_second_claim_is_refused_until_the_first_ends():
