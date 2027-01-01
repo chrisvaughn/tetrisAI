@@ -1,8 +1,8 @@
 """Convert a planned placement into an NES steering target for the FCEUX bridge.
 
 The closed-loop controller in `fceux_bridge.lua` steers the real piece toward a target
-expressed in NES terms: a final orientation id plus a per-row schedule of target pivot
-columns ($0060). This module computes that target from the engine's chosen move by
+expressed in NES terms: for each row, the orientation id and pivot column ($0060) the piece
+should have when it falls out of that row. This module computes that target from the engine's chosen move by
 inverting the ground-truth offset tables in `nes_orientation.py`.
 
 Platform-neutral (no macOS deps) so it's unit-testable anywhere.
@@ -94,50 +94,43 @@ def _hard_drop_corner_y(state, rot: int, corner_x: int) -> int:
     return pc.zero_based_corner_xy[1]
 
 
-def target_for(move, state) -> tuple[int, list[tuple[int, int]]]:
-    """Compute (final_orient_id, waypoints) for a planned move.
+def target_for(move, state) -> list[tuple[int, int, int]]:
+    """Compute the steering waypoints for a planned move.
 
     `move` carries a per-frame `input_sequence` (BotMove or Move); `state` is the
-    GameState the move was planned from. Waypoints are [(py_end, px), ...] ascending:
-    "while pivot row <= py_end, aim pivot column px"; the bridge picks the first whose
-    py_end >= the piece's current row, else the last.
+    GameState the move was planned from. Waypoints are [(py_end, orient_id, px), ...]
+    ascending: "while the pivot row is <= py_end, aim for this orientation and pivot
+    column"; the bridge uses the first whose py_end >= the piece's row. The last one is
+    the final placement, with py_end 99.
 
-    A straight drop (final column reachable from directly above) collapses to ONE
-    waypoint — the bridge gets the piece to that column early and lets it fall. A
-    genuine tuck (final column under an overhang) emits a per-row column schedule so the
-    piece holds the approach column until it has descended past the overhang, then slides
-    under — exactly the row-driven behavior that makes it robust to timing.
+    A straight drop (final placement reachable from directly above) collapses to ONE
+    waypoint: the bridge gets the piece there early and lets it fall. Any other move (a
+    tuck under an overhang, a late rotation) follows the plan row by row, because both the
+    slide and the rotation may only be possible at a certain height. Being driven by rows
+    and not by time keeps it robust to when the target arrives.
     """
     scratch = state.clone()
-    frame_seq = [(a,) for a in move.input_sequence]
-
-    traj = [piece_to_nes(scratch.current_piece)]
-    for _ in step_piece(scratch, frame_seq):
-        traj.append(piece_to_nes(scratch.current_piece))
+    trajectory = [piece_to_nes(scratch.current_piece)]
+    for _ in step_piece(scratch, [(action,) for action in move.input_sequence]):
+        trajectory.append(piece_to_nes(scratch.current_piece))
 
     locked = scratch.current_piece
-    final_oid, final_px, _ = piece_to_nes(locked)
-    final_rot = locked.current_shape_idx
+    final_oid, final_px, _ = trajectory[-1]
     final_corner_x, final_corner_y = locked.zero_based_corner_xy
+    final = (99, final_oid, final_px)
 
-    # Straight drop: the final column is reachable by dropping straight from the top.
-    if _hard_drop_corner_y(state, final_rot, final_corner_x) == final_corner_y:
-        return final_oid, [(99, final_px)]
+    if _hard_drop_corner_y(state, locked.current_shape_idx, final_corner_x) == final_corner_y:
+        return [final]
 
-    # Tuck: record the target column per row in the final orientation (last value within a
-    # row wins — the column the piece commits to before dropping to the next row).
-    by_row: dict[int, int] = {}
-    for oid, px, py in traj:
-        if oid == final_oid:
-            by_row[py] = px
-
-    waypoints: list[list[int]] = []
-    for py in sorted(by_row):
-        px = by_row[py]
-        if waypoints and waypoints[-1][1] == px:
-            waypoints[-1][0] = py  # extend the current run's end row
-        else:
-            waypoints.append([py, px])
-    if waypoints:
-        waypoints[-1][0] = 99  # last column applies for any deeper row
-    return final_oid, [(py, px) for py, px in waypoints]
+    # What the piece looks like when it falls out of each row. A frame's action comes before its
+    # fall, so that is the state after the fall.
+    waypoints: list[tuple[int, int, int]] = []
+    for (_, _, py), (oid, px, next_py) in zip(trajectory, trajectory[1:]):
+        if next_py <= py:
+            continue
+        if waypoints and waypoints[-1][1:] == (oid, px):
+            waypoints.pop()  # same as the row above: extend that waypoint
+        waypoints.append((py, oid, px))
+    if waypoints and waypoints[-1][1:] == final[1:]:
+        waypoints.pop()
+    return [*waypoints, final]

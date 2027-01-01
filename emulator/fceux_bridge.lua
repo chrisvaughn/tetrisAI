@@ -5,14 +5,15 @@
 --   press:<buttons>:<hold_frames>:<gap_frames>
 --   press_seq:<step>|<step>|...:<hold_frames>:<gap_frames>
 --   frame_seq:<frame>|<frame>|...
---   steer:<orient_id>:<py0>=<px0>,<py1>=<px1>,...
+--   steer:<frames_per_row>:<py0>=<orient0>/<px0>,<py1>=<orient1>/<px1>,...
 --   hold:<button>
 --   release:<button>
 --
 -- steer = closed-loop reactive control (Phase 3). The bridge reads the live piece
--- state from NES RAM each frame and steers the real piece to a target: rotate to
--- <orient_id>, then move the pivot column toward the waypoint column for the piece's
--- current row (the first waypoint whose py >= the current row, else the last). This is
+-- state from NES RAM each frame and steers the real piece to a target: it turns the
+-- piece to the waypoint's orientation and moves its pivot to the waypoint's column. The
+-- waypoint is the first whose py >= the row the piece will be in when the button press
+-- takes effect, so a piece can slide or rotate at the height where it fits. This is
 -- robust to Python/vision/IPC latency because the loop reacts to the actual piece every
 -- frame inside the emulator. A steer command buffers a target ("pending"); the bridge
 -- promotes it to active the moment a piece is controllable, and stops when it locks.
@@ -83,11 +84,12 @@ local MOVE_PERIOD = 1 -- release frames between taps (press 1 + release 1 = 1 mo
 local prev_play = PLAY_CONTROLLABLE -- previous frame's play state, for spawn detection
 local prev_py = 99 -- previous frame's pivot row, for spawn (py-reset) detection
 
-local pending_oid = nil -- buffered target orientation
-local pending_waypoints = {} -- buffered [{py_end, px}, ...]
+local pending_waypoints = {} -- buffered [{py_end, orient, px}, ...]
+local pending_frames_per_row = 1
 local pending_set = false
-local cur_oid = nil -- active target orientation
 local cur_waypoints = {} -- active waypoints
+local cur_frames_per_row = 1 -- fall speed
+local frames_in_row = 0 -- frames the piece has been seen in its current row
 local steering = false -- currently steering a controllable piece
 local cooldown = 0 -- frames to wait (release) before the next tap
 local steer_dbg_frame = 0 -- counts steer frames for capped debug logging
@@ -205,19 +207,19 @@ local function process_command(line)
         end
 
     elseif cmd == "steer" then
-        pending_oid = tonumber(parts[2])
+        pending_frames_per_row = tonumber(parts[2]) or 1
         pending_waypoints = {}
         if parts[3] then
             for pair in parts[3]:gmatch("[^,]+") do
-                local py, px = pair:match("(%-?%d+)=(%-?%d+)")
+                local py, oid, px = pair:match("(%-?%d+)=(%d+)/(%-?%d+)")
                 if py then
-                    pending_waypoints[#pending_waypoints + 1] = { tonumber(py), tonumber(px) }
+                    pending_waypoints[#pending_waypoints + 1] = { tonumber(py), tonumber(oid), tonumber(px) }
                 end
             end
         end
         pending_set = true
         state = "steer"
-        debug_log("steer cmd: oid=" .. tostring(pending_oid) .. " n_wps=" .. #pending_waypoints)
+        debug_log("steer cmd: n_wps=" .. #pending_waypoints)
         write_ack() -- ack = "target buffered" (steering runs autonomously; lock is detected via RAM)
 
     elseif cmd == "hold" then
@@ -242,12 +244,23 @@ local function orient_matches(oid, target)
     return i_vert
 end
 
-local function target_px_for_row(py)
-    for _, wp in ipairs(cur_waypoints) do
-        if wp[1] >= py then return wp[2] end
+-- Turning clockwise (A) goes to the next id. T, J and L have four orientations, starting at these
+-- ids; the others have two at most, where A does everything.
+local FIRST_ORIENT = { 0, 4, 13 }
+
+-- The button for the shortest turn.
+local function rotate_button(oid, target)
+    for _, first in ipairs(FIRST_ORIENT) do
+        if oid >= first and oid < first + 4 and (target - oid) % 4 == 3 then return "B" end
     end
-    if #cur_waypoints > 0 then return cur_waypoints[#cur_waypoints][2] end
-    return nil
+    return "A"
+end
+
+local function waypoint_for_row(py)
+    for _, wp in ipairs(cur_waypoints) do
+        if wp[1] >= py then return wp end
+    end
+    return cur_waypoints[#cur_waypoints]
 end
 
 -- Runs in registerafter: RAM holds valid end-of-frame values here. Reads the live piece,
@@ -298,6 +311,7 @@ local function steer_decide()
     if py + 2 < prev_py then
         steering = false
     end
+    frames_in_row = (py == prev_py) and frames_in_row + 1 or 1
     prev_py = py
 
     -- Python sees a piece only after it appears, so a target that is already waiting then was
@@ -305,18 +319,19 @@ local function steer_decide()
     if controllable and prev_play ~= PLAY_CONTROLLABLE then
         steering = false
         pending_set = false
+        frames_in_row = 1
     end
     prev_play = play
 
     if controllable then
         -- Adopt a buffered target when a controllable piece appears and we aren't steering one.
         if (not steering) and pending_set then
-            cur_oid = pending_oid
             cur_waypoints = pending_waypoints
+            cur_frames_per_row = pending_frames_per_row
             steering = true
             pending_set = false
             cooldown = 0
-            debug_log("adopt oid=" .. tostring(cur_oid) .. " n_wps=" .. #cur_waypoints .. " at py=" .. py)
+            debug_log("adopt n_wps=" .. #cur_waypoints .. " at py=" .. py)
         end
         if steering then
             if cooldown > 0 then
@@ -327,10 +342,15 @@ local function steer_decide()
                 -- reaching far columns on a tall stack. Any transient pivot offset while
                 -- mid-rotation self-corrects once rotation completes and we keep tracking
                 -- the target column. No oscillation: we only ever tap toward the target.
-                local tpx = target_px_for_row(py)
+                --
+                -- A press decided now moves the piece in two frames' time. If the piece falls
+                -- on the next frame, that is one row further down.
+                local falls_next = frames_in_row >= cur_frames_per_row
+                local wp = waypoint_for_row(falls_next and py + 1 or py)
+                local tpx = wp and wp[3]
                 local acted = false
-                if not orient_matches(oid, cur_oid) then
-                    buttons["A"] = true -- rotate toward target orientation
+                if wp and not orient_matches(oid, wp[2]) then
+                    buttons[rotate_button(oid, wp[2])] = true
                     acted = true
                 end
                 if tpx and px < tpx then

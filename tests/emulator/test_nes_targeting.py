@@ -57,29 +57,29 @@ def test_standard_placement_single_waypoint():
     # An O dropped straight in some column — pick any; all are straight drops on empty board.
     for p in placements:
         move = SimpleNamespace(input_sequence=p.inputs)
-        orient_id, waypoints = target_for(move, gs)
+        waypoints = target_for(move, gs)
         assert len(waypoints) == 1, f"straight drop should be one waypoint, got {waypoints}"
-        assert orient_id == 10  # O
+        assert waypoints[0][:2] == (99, 10)  # O
 
 
-def test_tuck_yields_multi_waypoint_column_change():
+def test_tuck_yields_waypoints_per_row():
     gs = make_state("l", board_array=_tuck_board(), frames_per_cell=2)
     placements = find_all_placements(gs)
 
     multi = []
     for p in placements:
         move = SimpleNamespace(input_sequence=p.inputs)
-        _, waypoints = target_for(move, gs)
+        waypoints = target_for(move, gs)
         if len(waypoints) > 1:
             multi.append(waypoints)
 
-    assert multi, "expected at least one tuck placement with a per-row column change"
-    # A tuck's waypoints must actually change column across rows.
+    assert multi, "expected at least one tuck placement with several waypoints"
+    assert any(len({px for _, _, px in waypoints}) > 1 for waypoints in multi)
     for waypoints in multi:
-        cols = [px for _, px in waypoints]
-        assert len(set(cols)) > 1, f"multi-waypoint should change column: {waypoints}"
+        placements = [wp[1:] for wp in waypoints]
+        assert all(a != b for a, b in zip(placements, placements[1:])), f"repeated waypoint: {waypoints}"
         # rows ascend
-        rows = [py for py, _ in waypoints]
+        rows = [wp[0] for wp in waypoints]
         assert rows == sorted(rows)
 
 
@@ -88,12 +88,18 @@ def test_waypoints_reproduce_final_column():
     gs = make_state("j", frames_per_cell=2)
     for p in find_all_placements(gs):
         move = SimpleNamespace(input_sequence=p.inputs)
-        orient_id, waypoints = target_for(move, gs)
+        waypoints = target_for(move, gs)
         # Reconstruct the locked piece's NES pivot from the placement and compare.
         locked = gs.clone()
         locked.current_piece.current_shape_idx = p.rot
         locked.current_piece._x = p.x + 3
         locked.current_piece._y = p.y + 3
         exp_orient, exp_px, _ = piece_to_nes(locked.current_piece)
-        assert orient_id == exp_orient
-        assert waypoints[-1][1] == exp_px
+        assert waypoints[-1] == (99, exp_orient, exp_px)
+
+
+def test_late_rotation_gets_its_own_waypoint():
+    """A piece that only fits after turning low down keeps its first orientation until then."""
+    gs = make_state("t", board_array=_tuck_board(), frames_per_cell=2)
+    schedules = [target_for(SimpleNamespace(input_sequence=p.inputs), gs) for p in find_all_placements(gs)]
+    assert any(len({oid for _, oid, _ in waypoints}) > 1 for waypoints in schedules)

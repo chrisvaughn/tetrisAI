@@ -337,8 +337,8 @@ def _run_with_emulator(args, bot, emulator):
             piece_stats[gs.current_piece.name] += 1
             # Compute the NES steering target and hand it to the bridge (buffered; the bridge
             # adopts it the moment the piece is controllable and steers via RAM feedback).
-            orient_id, waypoints = target_for(best_move, gs)
-            emulator.send_target(orient_id, waypoints)
+            waypoints = target_for(best_move, gs)
+            emulator.send_target(gs.frames_per_cell, waypoints)
             # Use the end state from the bot move
             expected_state = best_move.end_state.clone() if best_move.end_state else gs.clone()
             if args.diag:
@@ -357,14 +357,14 @@ def _run_with_emulator(args, bot, emulator):
                     expected_state.board.print()
             last_move_info = (
                 f"piece={gs.current_piece.name}, rotations={best_move.rotations}, "
-                f"translation={best_move.translation}, target=(oid={orient_id}, wps={waypoints})"
+                f"translation={best_move.translation}, target={waypoints}"
             )
             if args.stats:
                 print(
                     f"Move {move_count}: Piece: {gs.current_piece.name}, "
                     f"Considered {moves_considered} moves in {int(time_taken * 1000)} ms."
                 )
-                print(f"\tTarget: orient={orient_id} waypoints={waypoints}")
+                print(f"\tTarget (row, orientation, column): {waypoints}")
             # Track lines completed if available
             if hasattr(best_move, "lines_completed") and best_move.lines_completed:
                 lines = best_move.lines_completed
