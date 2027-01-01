@@ -15,7 +15,6 @@ ROM_PATH = "../ROMS/Tetris.nes"
 
 CMD_FILE = "/tmp/fceux_tetris_cmd"
 ACK_FILE = "/tmp/fceux_tetris_ack"
-LEVEL_FILE = "/tmp/fceux_tetris_level"
 LOCK_FILE = "/tmp/fceux_tetris_lock"
 
 HOLD_FRAMES = 1
@@ -61,7 +60,7 @@ class FCEUXEmulator:
             "move_down": "down",
         }
 
-        for f in (CMD_FILE, ACK_FILE, LEVEL_FILE):
+        for f in (CMD_FILE, ACK_FILE):
             if os.path.exists(f):
                 os.remove(f)
 
@@ -181,14 +180,6 @@ class FCEUXEmulator:
         if self.capturer.has_new_image():
             return self.capturer.latest_image()
         return None
-
-    def level(self) -> int | None:
-        """The level the game is on, as the bridge reads it from NES RAM. None if not known yet."""
-        try:
-            with open(LEVEL_FILE) as f:
-                return int(f.read())
-        except OSError, ValueError:
-            return None
 
     def destroy(self):
         self.capturer.stop()

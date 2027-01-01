@@ -320,9 +320,11 @@ def _run_with_emulator(args, bot, emulator):
                 gs.board.print()
                 print_board_diff(expected_state.board, gs.board)
                 print("\n")
-            game_level = emulator.level()
-            if game_level is not None and game_level != level:
-                level = game_level
+            # The level only goes up, and the game shows nonsense after 29. The first piece also corrects
+            # a game that was started by hand on another level.
+            shown_level = detector.detect_level()
+            if shown_level is not None and (shown_level > level or (move_count == 0 and shown_level != level)):
+                level = shown_level
                 gs.frames_per_cell = frames_per_cell_by_level.get(level, 1)
                 print(f"Level {level}")
             # Only needed here: the preview changes when a new piece appears.
