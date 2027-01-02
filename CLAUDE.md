@@ -115,6 +115,9 @@ uv run python train.py --no-parallel  # Disable parallel evaluation
 - `--start-file <path>`: Start every game from a saved board instead of an empty one (see below)
 - `--reaction-frames <int>`: Frames a new piece falls before the first button press (default: 0). Use 4 for
   weights meant for the emulator at level 29, where it rules out many moves
+- `--finish-bonus <int>`: With `--fitness score`, points added for each game that reaches `--max-lines`. For weights
+  that hand over with `--switch-to`: stop at the switch (`--max-lines 222`) and add what the rest of the game is worth,
+  so that surviving until then counts. Scores validated with different bonuses are not comparable
 
 **Training for level 29:** `record_starts.py` plays games with a trained genome and saves the boards it has
 at 222 lines. Training from those covers the last lines at level 19 speed and then level 29, which starts at

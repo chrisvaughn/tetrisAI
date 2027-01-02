@@ -53,6 +53,7 @@ class GenomeFitness:
         unseen_piece=False,
         starts=None,
         reaction_frames=0,
+        finish_bonus=0,
     ):
         self.piece_lists = piece_lists
         self.result_key = result_key
@@ -67,6 +68,7 @@ class GenomeFitness:
         self.unseen_piece = unseen_piece
         self.starts = starts  # boards to start from instead of an empty one
         self.reaction_frames = reaction_frames
+        self.finish_bonus = finish_bonus  # added to the result of each game that reaches max_lines
         self._seeds = None
 
     def _games(self, seeds):
@@ -103,7 +105,8 @@ class GenomeFitness:
                 start=self._start(game, seeds),
                 reaction_frames=self.reaction_frames,
             )
-            results.append(result[self.result_key])
+            finished = self.max_lines and result["lines"] >= self.max_lines
+            results.append(result[self.result_key] + (self.finish_bonus if finished else 0))
         results = sorted(results)
         n = len(results)
         if self.consistency:
@@ -178,6 +181,8 @@ def main(args):
         print(f"Games start from {len(starts)} saved boards in {args.start_file}")
     if args.reaction_frames:
         print(f"Reaction delay: {args.reaction_frames} frames")
+    if args.finish_bonus:
+        print(f"Bonus for each game that reaches {args.max_lines} lines: {args.finish_bonus}")
 
     fitness_methods = {
         "score": top_two_thirds_avg_of(
@@ -194,6 +199,7 @@ def main(args):
             args.unseen_piece,
             starts,
             args.reaction_frames,
+            args.finish_bonus,
         ),
         "lines": top_two_thirds_avg_of(
             piece_lists,
@@ -270,6 +276,7 @@ def top_two_thirds_avg_of(
     unseen_piece=False,
     starts=None,
     reaction_frames=0,
+    finish_bonus=0,
 ):
     return GenomeFitness(
         piece_lists,
@@ -285,6 +292,7 @@ def top_two_thirds_avg_of(
         unseen_piece,
         starts,
         reaction_frames,
+        finish_bonus,
     )
 
 
@@ -532,5 +540,15 @@ if __name__ == "__main__":
         default=0,
         help="frames a new piece falls before the first button press (default: 0; emulator play has 4)",
     )
+    parser.add_argument(
+        "--finish-bonus",
+        dest="finish_bonus",
+        type=int,
+        default=0,
+        help="with --fitness score, points added for each game that reaches --max-lines: what the rest of "
+        "the game is worth when other weights take over there (default: 0)",
+    )
     args = parser.parse_args()
+    if args.finish_bonus and (args.fitness_method != "score" or not args.max_lines):
+        parser.error("--finish-bonus needs --fitness score and a --max-lines above 0")
     main(args)
