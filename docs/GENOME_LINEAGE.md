@@ -1,9 +1,9 @@
 # Genome Lineage
 
-How the current best-playing genomes were bred. Each training run in `train.py` is
-**seeded** from the best genome of a previous run (`--seed-file`), so the strong genomes
-form a chain of descent rather than independent runs. This document traces that chain,
-recorded from each save file's stored `command_args` (last verified 2026-06-20).
+How the best-playing genomes were bred, recorded from each save file's stored
+`command_args`. The June 2026 genomes form a chain: each run was **seeded** from the best
+genome of the one before (`--seed-file`). The current best score genome does not descend
+from them, see [From-scratch champion](#from-scratch-champion-2027-01-01).
 
 > **Why this file exists:** the seed relationships live only inside each `saves/*.pkl`
 > (`command_args.seed_file`), and the `saves/` directory is gitignored. Without this map
@@ -49,6 +49,51 @@ save_score_burn_gate10.pkl
 > danger-gate instead, which keeps the discipline. That branch is intentionally not in the
 > chain above.
 
+## From-scratch champion (2027-01-01)
+
+`save_score_scratch.pkl` started from random genomes, with no seed, and trained with the stronger
+search (`--unseen-piece`, beam 10) on new games every generation. Fitness is the mean score
+(`--fitness-fraction 1.0`) up to 230 lines, without a reaction delay. It ran all 100 generations.
+
+Compared on the same 1,000 games (seeds from 900000), all with `--unseen-piece` and beam 10:
+
+| Genome | Save file | Mean score | Worst third | Lines | Reach 230 |
+|--------|-----------|-----------:|------------:|------:|----------:|
+| 2479, `tetris` set to 0.75 (the old best) | `save_score_fix` | 673k ± 11k | 241k | 165 | 48% |
+| 630, seeded from 2479, 10 generations only | `save_score_unseen` | 681k ± 11k | 263k | 172 | 54% |
+| **4502** (generation 69) | `save_score_scratch` | **815k ± 8k** | 515k | 203 | 74% |
+| 5619 (generation 81) | `save_score_scratch` | 811k ± 9k | 504k | 201 | 76% |
+| 5556 (generation 80, best validated) | `save_score_scratch` | 805k ± 10k | 435k | 193 | 68% |
+
+- Starting over beat the old best by 143k ± 14k (genome 4502). The seeded run had a tenth of the
+  generations, so this does not show that seeding is worse.
+- The three from-scratch genomes are tied: their differences are smaller than the error. The last 20
+  generations brought no new high.
+
+## Level 29 (from 2027-01-01)
+
+From 230 lines, pieces fall twice as fast and the score champions die quickly, so `run.py --switch-to`
+changes to other weights at 222 lines. To choose what to train those from, 16 sets of weights
+continued from the same 220 boards, which genome 5556 had at 222 lines, with a reaction delay of 4 frames and at most
+6,000 pieces. Lines are counted from the switch:
+
+| Genome | Save file | Games | Lines | Median | Score after the switch |
+|--------|-----------|------:|------:|-------:|-----------------------:|
+| **399** | `save_lines_consistency` | 300 | **896 ± 45** | 683 | 4.50M |
+| 604 | `save_lines_lookahead3` | 300 | 688 ± 36 | 524 | 2.88M |
+| 5133 | `save_lines_v2` | 300 | 244 ± 14 | 169 | 0.62M |
+| 2479 | `save_score_fix` | 100 | 39 ± 4 | 23 | 0.18M |
+| 5556 | `save_score_scratch` | 100 | 29 ± 2 | 22 | 0.15M |
+
+- The best line-clearing genomes also score the most, because they live longer. So train for lines.
+- The chance of dying per line hardly changes during a game, so shorter training games (1,000 pieces,
+  about 400 lines) can still rank genomes.
+- With the reaction delay, only 55% of genome 5556's games reach 222 lines.
+- Seed noise matters: of 8 copies of genome 399, the default `--seed-noise 0.3` left none close to it, and
+  0.1 left two (60 games each).
+
+The run `save_level29.pkl` is seeded from genome 399 with 50 copies at noise 0.05 (started 2027-01-01).
+
 ## Stage details
 
 | Stage | Save file | Fitness | Key change | Gens | Best | Seed source |
@@ -82,11 +127,30 @@ re-evaluated every generation (no elite caching), so games = gens × 10,000.
 | 6 | `save_score_burn_gate10` | 11 | 110,000 |
 | | **Lineage subtotal** | | **≈640,000** |
 
-All training in the repo — including non-lineage line-optimization runs (`save_lines_lookahead2`
-@ 325 gens = 3.25M, `save_lines`, `save_lines_lookahead`, etc.) — totals **≈8.4M games**.
+Runs since December 2026 (finished generations). They also replay the top 5 of each generation on 500
+validation games if they play new games every generation, up to 2,500 games more per generation.
+
+| Save | Gens | Training games |
+|------|-----:|------:|
+| `save_score_scratch` (from-scratch champion) | 100 | 1,000,000 (+ up to 250,000 validation) |
+| `save_score_fix` | 50 | 500,000 |
+| `save_score_rand1`, `save_score_rand2` | 50 each | 1,000,000 |
+| `save_score_nes` | 46 | 460,000 |
+| `save_score_fresh` | 30 | 300,000 |
+| `save_score_unseen` (stopped early) | 10 | 100,000 |
+| `save_score_mean` (stopped early) | 2 | 20,000 |
+| **Subtotal** | | **≈3.4M** |
+| `save_level29` | running | |
+
+All training in the repo up to June 2026 — including non-lineage line-optimization runs
+(`save_lines_lookahead2` @ 325 gens = 3.25M, `save_lines`, `save_lines_lookahead`, etc.) — came to
+≈8.4M games. With the runs above, the total is **≈11.8M games**, not counting validation.
 (Hardware/emulator games are ~a dozen — negligible against the in-sim millions.)
 
-**Per-generation wall time** (score + `--lookahead --beam-width 10`, measured 2026-06-18/20):
+**Per-generation wall time, Rust evaluation** (score + `--unseen-piece --beam-width 10`, 8 workers,
+strong genomes, including validation, 2027-01-01): **~5–7 min on the Mac**, ~50 min on the 8-vCPU Linux machine.
+
+**Per-generation wall time, Python evaluation** (score + `--lookahead --beam-width 10`, measured 2026-06-18/20):
 
 - early gens (random-heavy population, games top out fast): **~1 h/gen**
 - converged gens (strong genomes survive to the ~230-line cap): **~3.3 h/gen** (burn run
