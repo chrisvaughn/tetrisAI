@@ -70,6 +70,23 @@ Compared on the same 1,000 games (seeds from 900000), all with `--unseen-piece` 
 - The three from-scratch genomes are tied: their differences are smaller than the error. The last 20
   generations brought no new high.
 
+## Survival bonus (2027-01-02)
+
+The main weights hand over at 222 lines, so `save_score_bonus.pkl` trained with games that stop there and a
+bonus of 740,000 for each one that gets there (`--max-lines 222 --finish-bonus 740000`), with a reaction
+delay of 4 frames. Half of the population was seeded from genomes 2941 and 5556 of `save_score_scratch`, 25 copies
+each at noise 0.05. It was stopped at generation 32, 15 generations after the last new high.
+
+Compared on the same 1,000 games (seeds from 1500000), with the delay. The total continues with genome 399
+for at most 1,000 pieces after the switch:
+
+| Genome | Save file | Reach 222 | Score up to 222 | Total |
+|--------|-----------|----------:|----------------:|------:|
+| 2941 (generation 54) | `save_score_scratch` | 57.8% | 666k ± 10k | 1,069k ± 22k |
+| **1637** (generation 17) | `save_score_bonus` | **80.2%** | 693k ± 7k | **1,276k ± 18k** |
+
+The run changed both the delay and the bonus, so this does not show how much each of them contributed.
+
 ## Level 29 (from 2027-01-01)
 
 From 230 lines, pieces fall twice as fast and the score champions die quickly, so `run.py --switch-to`
@@ -92,7 +109,8 @@ continued from the same 220 boards, which genome 5556 had at 222 lines, with a r
 - Seed noise matters: of 8 copies of genome 399, the default `--seed-noise 0.3` left none close to it, and
   0.1 left two (60 games each).
 
-The run `save_level29.pkl` is seeded from genome 399 with 50 copies at noise 0.05 (started 2027-01-01).
+The run `save_level29.pkl` is seeded from genome 399 with 50 copies at noise 0.05 (started 2027-01-01). It did 10
+generations on the Linux machine, then moved to the Mac.
 
 ## Stage details
 
@@ -133,18 +151,19 @@ validation games if they play new games every generation, up to 2,500 games more
 | Save | Gens | Training games |
 |------|-----:|------:|
 | `save_score_scratch` (from-scratch champion) | 100 | 1,000,000 (+ up to 250,000 validation) |
+| `save_score_bonus` (200 games per genome) | 32 | 640,000 (+ up to 160,000 validation) |
 | `save_score_fix` | 50 | 500,000 |
 | `save_score_rand1`, `save_score_rand2` | 50 each | 1,000,000 |
 | `save_score_nes` | 46 | 460,000 |
 | `save_score_fresh` | 30 | 300,000 |
 | `save_score_unseen` (stopped early) | 10 | 100,000 |
 | `save_score_mean` (stopped early) | 2 | 20,000 |
-| **Subtotal** | | **≈3.4M** |
+| **Subtotal** | | **≈4.0M** |
 | `save_level29` | running | |
 
 All training in the repo up to June 2026 — including non-lineage line-optimization runs
 (`save_lines_lookahead2` @ 325 gens = 3.25M, `save_lines`, `save_lines_lookahead`, etc.) — came to
-≈8.4M games. With the runs above, the total is **≈11.8M games**, not counting validation.
+≈8.4M games. With the runs above, the total is **≈12.4M games**, not counting validation.
 (Hardware/emulator games are ~a dozen — negligible against the in-sim millions.)
 
 **Per-generation wall time, Rust evaluation** (score + `--unseen-piece --beam-width 10`, 8 workers,
