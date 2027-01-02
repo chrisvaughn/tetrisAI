@@ -73,3 +73,18 @@ def test_fitness_picks_the_start_by_seed():
         None, "lines", "v2", "WeightedBot", max_lines=5, fitness_fraction=1.0, starts=starts, reaction_frames=4
     )
     assert fitness(WEIGHTS, seeds=(2, 4)) > fitness(WEIGHTS, seeds=(3, 5))
+
+
+def test_finish_bonus_counts_only_games_that_reach_max_lines():
+    def fitness(bonus, starts):
+        return GenomeFitness(
+            None, "score", "v2", "WeightedBot", max_lines=5, fitness_fraction=1.0, starts=starts, finish_bonus=bonus
+        )(WEIGHTS, seeds=(4, 5))  # both reach 5 lines from an empty board
+
+    full = np.ones((20, 10), dtype=int)
+    full[:, 0] = 0
+    full[0:2] = 0
+    empty, lost = Start(np.zeros((20, 10), dtype=int), 0), Start(full, 0)
+    assert fitness(1000, [empty]) == fitness(0, [empty]) + 1000
+    assert fitness(1000, [empty, lost]) == fitness(0, [empty, lost]) + 500
+    assert fitness(1000, [lost]) == fitness(0, [lost])
